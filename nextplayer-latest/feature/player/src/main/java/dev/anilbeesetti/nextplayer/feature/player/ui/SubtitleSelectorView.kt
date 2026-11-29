@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,9 +34,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
@@ -40,6 +46,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.components.NextOutlinedTextField
+import dev.anilbeesetti.nextplayer.core.ui.components.NextSwitch
 import dev.anilbeesetti.nextplayer.feature.player.extensions.getName
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
 import dev.anilbeesetti.nextplayer.feature.player.state.rememberSubtitleOptionsState
@@ -55,7 +62,9 @@ fun BoxScope.SubtitleSelectorView(
     modifier: Modifier = Modifier,
     show: Boolean,
     player: Player,
+    subtitlePinToVideo: Boolean = true,
     onSelectSubtitleClick: () -> Unit,
+    onSubtitlePinToVideoChanged: (Boolean) -> Unit = {},
     onEvent: (SubtitleOptionsEvent) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -77,30 +86,31 @@ fun BoxScope.SubtitleSelectorView(
             modifier = Modifier
                 .verticalScroll(state = rememberScrollState())
                 .padding(bottom = 24.dp)
-                .padding(horizontal = 24.dp)
-                .selectableGroup(),
+                .padding(horizontal = 24.dp),
         ) {
-            subtitleTracksState.tracks.forEachIndexed { index, track ->
+            Column(modifier = Modifier.selectableGroup()) {
+                subtitleTracksState.tracks.forEachIndexed { index, track ->
+                    RadioButtonRow(
+                        selected = track.isSelected,
+                        text = track.mediaTrackGroup.getName(
+                            C.TRACK_TYPE_TEXT,
+                            index = index,
+                        ),
+                        onClick = {
+                            subtitleTracksState.switchTrack(index = index)
+                            onDismiss()
+                        },
+                    )
+                }
                 RadioButtonRow(
-                    selected = track.isSelected,
-                    text = track.mediaTrackGroup.getName(
-                        C.TRACK_TYPE_TEXT,
-                        index = index,
-                    ),
+                    selected = subtitleTracksState.tracks.none { it.isSelected },
+                    text = stringResource(R.string.disable),
                     onClick = {
-                        subtitleTracksState.switchTrack(index = index)
+                        subtitleTracksState.switchTrack(index = -1)
                         onDismiss()
                     },
                 )
             }
-            RadioButtonRow(
-                selected = subtitleTracksState.tracks.none { it.isSelected },
-                text = stringResource(R.string.disable),
-                onClick = {
-                    subtitleTracksState.switchTrack(index = -1)
-                    onDismiss()
-                },
-            )
             Spacer(modifier = Modifier.size(16.dp))
             FilledTonalButton(
                 modifier = Modifier.fillMaxWidth(),
@@ -110,6 +120,41 @@ fun BoxScope.SubtitleSelectorView(
                 },
             ) { Text(text = stringResource(R.string.open_subtitle)) }
             Spacer(modifier = Modifier.size(16.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.size(8.dp))
+            Row(
+                modifier = Modifier
+                    .clip(shape = RoundedCornerShape(4.dp))
+                    .toggleable(
+                        value = subtitlePinToVideo,
+                        onValueChange = onSubtitlePinToVideoChanged,
+                    )
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = 4.dp,
+                        vertical = 8.dp,
+                    )
+                    .semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(weight = 1f)) {
+                    Text(
+                        text = stringResource(R.string.subtitle_pin_to_video),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.subtitle_pin_to_video_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                NextSwitch(
+                    checked = subtitlePinToVideo,
+                    onCheckedChange = null,
+                )
+            }
+            Spacer(modifier = Modifier.size(12.dp))
             DelayInput(
                 value = subtitleOptionsState.delayMilliseconds,
                 onValueChange = { subtitleOptionsState.setDelay(delayMillis = it) },

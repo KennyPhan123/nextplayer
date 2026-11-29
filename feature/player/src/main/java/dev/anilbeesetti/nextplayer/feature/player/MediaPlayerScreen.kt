@@ -500,6 +500,7 @@ fun MediaPlayerScreen(
                 independentAxisZoom = playerPreferences.independentAxisZoom,
                 enableVolumeBoost = playerPreferences.enableVolumeBoost,
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
+                subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
                 onDismiss = { overlayView = null },
                 onSelectSubtitleClick = onSelectSubtitleClick,
                 onSubtitleOptionEvent = viewModel::onSubtitleOptionEvent,
@@ -508,6 +509,7 @@ fun MediaPlayerScreen(
                 onIndependentAxisZoomChanged = viewModel::setIndependentAxisZoom,
                 onEnableVolumeBoostChanged = viewModel::setEnableVolumeBoost,
                 onCenterMixLevelChanged = viewModel::updateCenterMixLevel,
+                onSubtitlePinToVideoChanged = viewModel::setSubtitlePinToVideo,
             )
         }
     }

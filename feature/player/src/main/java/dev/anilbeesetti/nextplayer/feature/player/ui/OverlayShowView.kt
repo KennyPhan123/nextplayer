@@ -20,6 +20,7 @@ fun BoxScope.OverlayShowView(
     independentAxisZoom: Boolean = true,
     enableVolumeBoost: Boolean = false,
     centerMixLevelDb: Int = PlayerPreferences.DEFAULT_CENTER_MIX_LEVEL_DB,
+    subtitlePinToVideo: Boolean = true,
     onDismiss: () -> Unit = {},
     onSelectSubtitleClick: () -> Unit = {},
     onSubtitleOptionEvent: (SubtitleOptionsEvent) -> Unit = {},
@@ -28,6 +29,7 @@ fun BoxScope.OverlayShowView(
     onIndependentAxisZoomChanged: (Boolean) -> Unit = {},
     onEnableVolumeBoostChanged: (Boolean) -> Unit = {},
     onCenterMixLevelChanged: (Int) -> Unit = {},
+    onSubtitlePinToVideoChanged: (Boolean) -> Unit = {},
 ) {
     Box(
         modifier = Modifier
@@ -54,7 +56,9 @@ fun BoxScope.OverlayShowView(
     SubtitleSelectorView(
         show = overlayView == OverlayView.SUBTITLE_SELECTOR,
         player = player,
+        subtitlePinToVideo = subtitlePinToVideo,
         onSelectSubtitleClick = onSelectSubtitleClick,
+        onSubtitlePinToVideoChanged = onSubtitlePinToVideoChanged,
         onEvent = onSubtitleOptionEvent,
         onDismiss = onDismiss,
     )

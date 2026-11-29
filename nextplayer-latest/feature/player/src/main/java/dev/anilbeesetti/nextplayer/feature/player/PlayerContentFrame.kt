@@ -65,13 +65,15 @@ fun PlayerContentFrame(
                 translationY = videoZoomAndContentScaleState.offset.y
             }
 
-        if (subtitleConfiguration.pinToVideo) {
-            Box(modifier = videoModifier) {
-                PlayerSurface(
-                    player = player,
-                    surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                    modifier = Modifier.fillMaxSize(),
-                )
+        // Keep PlayerSurface in a single composition slot so toggling pinToVideo live
+        // never detaches or recreates the SurfaceView during playback.
+        Box(modifier = videoModifier) {
+            PlayerSurface(
+                player = player,
+                surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (subtitleConfiguration.pinToVideo) {
                 SubtitleView(
                     modifier = Modifier.fillMaxSize(),
                     player = player,
@@ -79,13 +81,9 @@ fun PlayerContentFrame(
                     configuration = subtitleConfiguration,
                 )
             }
-        } else {
-            PlayerSurface(
-                player = player,
-                surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                modifier = videoModifier,
-            )
+        }
 
+        if (!subtitleConfiguration.pinToVideo) {
             val videoAspectRatio = sourceSizeDp?.let { size ->
                 if (size.height > 0f) size.width / size.height else null
             }

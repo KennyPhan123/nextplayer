@@ -97,6 +97,8 @@ class PlayerViewModel(
             is PlayerAction.SetEnableVolumeBoost -> setEnableVolumeBoost(action.enabled)
 
             is PlayerAction.UpdateCenterMixLevel -> updateCenterMixLevel(action.levelDb)
+
+            is PlayerAction.SetSubtitlePinToVideo -> setSubtitlePinToVideo(action.enabled)
         }
     }
 
@@ -231,6 +233,14 @@ class PlayerViewModel(
             }
         }
     }
+
+    private fun setSubtitlePinToVideo(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences {
+                it.copy(subtitlePinToVideo = enabled)
+            }
+        }
+    }
 }
 
 @Stable
@@ -259,4 +269,5 @@ sealed interface PlayerAction {
     data class SetIndependentAxisZoom(val enabled: Boolean) : PlayerAction
     data class SetEnableVolumeBoost(val enabled: Boolean) : PlayerAction
     data class UpdateCenterMixLevel(val levelDb: Int) : PlayerAction
+    data class SetSubtitlePinToVideo(val enabled: Boolean) : PlayerAction
 }

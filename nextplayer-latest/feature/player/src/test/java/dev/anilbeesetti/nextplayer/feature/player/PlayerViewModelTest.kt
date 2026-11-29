@@ -147,10 +147,18 @@ class PlayerViewModelTest {
         )
 
         viewModel.onAction(PlayerAction.UpdateCenterMixLevel(levelDb = 0))
+        viewModel.onAction(PlayerAction.SetSubtitlePinToVideo(enabled = false))
         runCurrent()
         assertEquals(
             0,
             preferences.playerPreferences.value.centerMixLevelDb,
         )
+        assertFalse(preferences.playerPreferences.value.subtitlePinToVideo)
+        assertFalse(viewModel.state.value.playerPreferences.subtitlePinToVideo)
+
+        viewModel.onAction(PlayerAction.SetSubtitlePinToVideo(enabled = true))
+        runCurrent()
+        assertTrue(preferences.playerPreferences.value.subtitlePinToVideo)
+        assertTrue(viewModel.state.value.playerPreferences.subtitlePinToVideo)
     }
 }

@@ -208,6 +208,7 @@ internal fun MediaPlayerControls(
                 independentAxisZoom = playerPreferences.independentAxisZoom,
                 enableVolumeBoost = playerPreferences.enableVolumeBoost,
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
+                subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
                 onDismiss = { overlayView = null },
                 onVideoDecoderModeSelected = {
                     onAction(PlayerAction.SetVideoDecoderMode(mode = it))
@@ -233,6 +234,9 @@ internal fun MediaPlayerControls(
                 },
                 onCenterMixLevelChanged = {
                     onAction(PlayerAction.UpdateCenterMixLevel(levelDb = it))
+                },
+                onSubtitlePinToVideoChanged = {
+                    onAction(PlayerAction.SetSubtitlePinToVideo(enabled = it))
                 },
             )
         }

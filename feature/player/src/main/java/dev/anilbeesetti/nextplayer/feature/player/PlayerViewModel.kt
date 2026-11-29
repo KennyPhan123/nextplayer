@@ -100,6 +100,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setSubtitlePinToVideo(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences { it.copy(subtitlePinToVideo = enabled) }
+        }
+    }
+
     fun onVideoZoomEvent(event: VideoZoomEvent) {
         when (event) {
             is VideoZoomEvent.ContentScaleChanged -> {
