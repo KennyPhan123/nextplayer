@@ -10,11 +10,11 @@ import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.inspector.frame.FrameExtractor
 import dev.anilbeesetti.nextplayer.core.common.Logger
@@ -23,20 +23,58 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
  * Extracts a full-native-resolution video frame via Media3 [FrameExtractor], applies cinema-grade
  * BT.2390 SDR tone-mapping when the source is HDR, and saves a lossless 8-bit RGB PNG with
  * configurable DEFLATE compression (0-9) into `Pictures/NextPlayer`.
+ *
+ * When Frame Navigation mode is active ([setKeepWarm]), the winning [FrameExtractor] is kept warm
+ * between consecutive captures on the same video so Media3 reuses the parsed MKV/MP4 seek index
+ * and decoder instead of re-opening the stream and decoding frame 0 on every shot.
  */
 @OptIn(UnstableApi::class)
 class VideoFrameCapturer(
     private val context: Context,
     private val dataSourceFactory: DataSource.Factory,
 ) {
+    private val captureMutex = Mutex()
+    private val warmLock = Any()
+
+    @Volatile
+    private var keepExtractorWarm: Boolean = false
+    private var warmHandle: WarmExtractorHandle? = null
+
+    fun setKeepWarm(keepWarm: Boolean) {
+        val toClose = synchronized(warmLock) {
+            keepExtractorWarm = keepWarm
+            if (!keepWarm) {
+                warmHandle.also { warmHandle = null }
+            } else {
+                null
+            }
+        }
+        toClose?.extractor?.close()
+    }
+
+    fun clearWarmCache() {
+        val toClose = synchronized(warmLock) {
+            warmHandle.also { warmHandle = null }
+        }
+        toClose?.extractor?.close()
+    }
+
+    fun release() {
+        setKeepWarm(keepWarm = false)
+    }
+
     suspend fun captureAndSave(
         mediaItem: MediaItem,
         positionMs: Long,
@@ -45,6 +83,8 @@ class VideoFrameCapturer(
         hdrStaticInfo: ByteArray? = null,
         pngCompressionLevel: Int = PlayerPreferences.DEFAULT_SCREENSHOT_PNG_COMPRESSION,
         dv7Fallback: Boolean,
+        sampleMimeType: String? = null,
+        codecs: String? = null,
     ): FrameCaptureResult = withContext(Dispatchers.IO) {
         val clampedCompression = pngCompressionLevel.coerceIn(
             minimumValue = PlayerPreferences.MIN_SCREENSHOT_PNG_COMPRESSION,
@@ -58,23 +98,33 @@ class VideoFrameCapturer(
         val cleanMediaItem = MediaItem.Builder()
             .setUri(uri)
             .setMediaId(mediaItem.mediaId)
+            .setMimeType(mediaItem.localConfiguration?.mimeType)
             .build()
 
-        val extraction = extractWithFallback(
-            mediaItem = cleanMediaItem,
-            positionMs = positionMs.coerceAtLeast(minimumValue = 0L),
-            isHdr = isHdr,
-            dv7Fallback = dv7Fallback,
-        ) ?: return@withContext FrameCaptureResult(
-            success = false,
-            errorMessage = "Could not extract video frame",
-        )
+        val extractionOutcome = captureMutex.withLock {
+            extractWithFallback(
+                mediaItem = cleanMediaItem,
+                uriString = uri.toString(),
+                positionMs = positionMs.coerceAtLeast(minimumValue = 0L),
+                isHdr = isHdr,
+                dv7Fallback = dv7Fallback,
+                sampleMimeType = sampleMimeType,
+                codecs = codecs,
+            )
+        }
 
-        val (extractedBitmap, extractedHdrBuffer) = extraction
+        val extracted = extractionOutcome.extracted
+            ?: return@withContext FrameCaptureResult(
+                success = false,
+                errorMessage = extractionOutcome.errorMessage ?: "Could not extract video frame",
+            )
+
+        val extractedBitmap = extracted.bitmap
+        val ownedByWarmCache = extracted.ownedByWarmCache
         val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(hdrStaticInfo = hdrStaticInfo)
         val sdrBitmap: Bitmap
         try {
-            sdrBitmap = if (extractedHdrBuffer && isHighBitDepthBitmap(extractedBitmap)) {
+            sdrBitmap = if (extracted.isHdrBuffer && isHighBitDepthBitmap(extractedBitmap)) {
                 HdrColorPipeline.createCinemaSdrBitmap(
                     hdrBitmap = extractedBitmap,
                     sourcePeakNits = sourcePeakNits,
@@ -83,7 +133,9 @@ class VideoFrameCapturer(
                 extractedBitmap
             }
         } catch (e: Exception) {
-            if (!extractedBitmap.isRecycled) extractedBitmap.recycle()
+            if (!ownedByWarmCache && !extractedBitmap.isRecycled) {
+                extractedBitmap.recycle()
+            }
             Logger.logError(
                 tag = TAG,
                 message = "HDR tone-mapping failed: ${e.message}",
@@ -93,7 +145,7 @@ class VideoFrameCapturer(
                 errorMessage = e.message ?: "HDR tone-mapping failed",
             )
         }
-        if (sdrBitmap !== extractedBitmap && !extractedBitmap.isRecycled) {
+        if (!ownedByWarmCache && sdrBitmap !== extractedBitmap && !extractedBitmap.isRecycled) {
             extractedBitmap.recycle()
         }
 
@@ -142,7 +194,8 @@ class VideoFrameCapturer(
                 errorMessage = e.message ?: "Failed to save screenshot",
             )
         } finally {
-            if (!sdrBitmap.isRecycled) {
+            val canRecycleSdr = !ownedByWarmCache || sdrBitmap !== extractedBitmap
+            if (canRecycleSdr && !sdrBitmap.isRecycled) {
                 sdrBitmap.recycle()
             }
         }
@@ -150,59 +203,152 @@ class VideoFrameCapturer(
 
     private fun extractWithFallback(
         mediaItem: MediaItem,
+        uriString: String,
         positionMs: Long,
         isHdr: Boolean,
         dv7Fallback: Boolean,
-    ): Pair<Bitmap, Boolean>? {
-        val hwSelector = buildCodecSelector(
-            preferSoftware = false,
+        sampleMimeType: String?,
+        codecs: String?,
+    ): ExtractionOutcome {
+        val supportsHdrExtraction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val basePlan = buildExtractionPlan(
+            isHdr = isHdr,
             dv7Fallback = dv7Fallback,
-        )
-        val swSelector = buildCodecSelector(
-            preferSoftware = true,
-            dv7Fallback = dv7Fallback,
+            sampleMimeType = sampleMimeType,
+            codecs = codecs,
+            supportsHdrExtraction = supportsHdrExtraction,
         )
 
-        // For HDR on API 34+, extract the 10-bit/16-bit optical HLG frame so our BT.2390 203-nit
-        // tone-mapper produces madVR-matched brightness instead of Media3's darker 500-nit curve.
-        val wantHdrBuffer = isHdr &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-        if (wantHdrBuffer) {
-            tryExtractFrame(
-                mediaItem = mediaItem,
-                positionMs = positionMs,
-                extractHdrFrames = true,
-                codecSelector = hwSelector,
-            )?.let { return it to true }
+        val cachedHandle = checkoutWarmHandle(
+            mediaId = mediaItem.mediaId,
+            uriString = uriString,
+        )
+        val reusableHandle = if (cachedHandle != null && cachedHandle.key.attempt in basePlan) {
+            cachedHandle
+        } else {
+            cachedHandle?.extractor?.close()
+            null
+        }
+        val attempts = if (reusableHandle != null) {
+            listOf(reusableHandle.key.attempt) +
+                basePlan.filterNot { it == reusableHandle.key.attempt }
+        } else {
+            basePlan
         }
 
-        // Primary path for SDR videos (and fallback if HDR GPU extraction fails).
-        tryExtractFrame(
-            mediaItem = mediaItem,
-            positionMs = positionMs,
-            extractHdrFrames = false,
-            codecSelector = hwSelector,
-        )?.let { return it to false }
+        var lastError: Throwable? = null
+        var timeoutsSeen = 0
 
-        // Final fallback: software decoder selector for exotic codecs.
-        tryExtractFrame(
-            mediaItem = mediaItem,
-            positionMs = positionMs,
-            extractHdrFrames = false,
-            codecSelector = swSelector,
-        )?.let { return it to false }
+        for (attempt in attempts) {
+            val reusedExtractor = if (reusableHandle?.key?.attempt == attempt) {
+                reusableHandle.extractor
+            } else {
+                null
+            }
+            val result = tryExtractFrame(
+                mediaItem = mediaItem,
+                uriString = uriString,
+                positionMs = positionMs,
+                attempt = attempt,
+                reusedExtractor = reusedExtractor,
+            )
+            if (result.extracted != null) {
+                return result
+            }
 
-        return null
+            val error = result.error
+            if (error != null) {
+                lastError = error
+                if (isImmediateAbortError(throwable = error)) {
+                    break
+                }
+                if (unwrapExecutionException(throwable = error) is TimeoutException) {
+                    timeoutsSeen++
+                    if (timeoutsSeen >= MAX_TIMEOUT_RETRIES) {
+                        break
+                    }
+                }
+            }
+        }
+
+        return ExtractionOutcome(
+            extracted = null,
+            error = lastError,
+            errorMessage = formatExtractionError(throwable = lastError),
+        )
     }
 
     private fun tryExtractFrame(
         mediaItem: MediaItem,
+        uriString: String,
         positionMs: Long,
-        extractHdrFrames: Boolean,
-        codecSelector: MediaCodecSelector,
-    ): Bitmap? = runCatching {
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(dataSourceFactory)
+        attempt: ExtractionAttempt,
+        reusedExtractor: FrameExtractor?,
+    ): ExtractionOutcome {
+        val extractor = reusedExtractor ?: buildFrameExtractor(
+            mediaItem = mediaItem,
+            attempt = attempt,
+        )
+        val future = extractor.getFrame(positionMs)
+        return try {
+            val bitmap = future.get(
+                EXTRACTION_TIMEOUT_SECONDS,
+                TimeUnit.SECONDS,
+            ).bitmap
+            if (bitmap.isRecycled) {
+                extractor.close()
+                throw IllegalStateException("Extracted bitmap was recycled")
+            }
+            val key = WarmExtractorKey(
+                mediaId = mediaItem.mediaId,
+                uriString = uriString,
+                attempt = attempt,
+            )
+            val keptWarm = checkinOrCloseWarmHandle(
+                key = key,
+                extractor = extractor,
+            )
+            ExtractionOutcome(
+                extracted = ExtractedFrame(
+                    bitmap = bitmap,
+                    isHdrBuffer = attempt.extractHdrFrames,
+                    ownedByWarmCache = keptWarm,
+                ),
+            )
+        } catch (error: Throwable) {
+            future.cancel(true)
+            extractor.close()
+            Logger.logError(
+                tag = TAG,
+                message = "Frame extraction attempt ($attempt) failed: " +
+                    formatExtractionError(throwable = error),
+            )
+            ExtractionOutcome(
+                extracted = null,
+                error = error,
+                errorMessage = formatExtractionError(throwable = error),
+            )
+        }
+    }
+
+    private fun buildFrameExtractor(
+        mediaItem: MediaItem,
+        attempt: ExtractionAttempt,
+    ): FrameExtractor {
+        val mediaSourceFactory = if (attempt.rewriteDolbyVisionToBaseLayer) {
+            DefaultMediaSourceFactory(
+                context,
+                DolbyVisionBaseLayerExtractorsFactory(),
+            ).setDataSourceFactory(dataSourceFactory)
+        } else {
+            DefaultMediaSourceFactory(context)
+                .setDataSourceFactory(dataSourceFactory)
+        }
+        val codecSelector = if (attempt.preferSoftwareDecoder) {
+            MediaCodecSelector.PREFER_SOFTWARE
+        } else {
+            MediaCodecSelector.DEFAULT
+        }
         val builder = FrameExtractor.Builder(
             context,
             mediaItem,
@@ -211,63 +357,58 @@ class VideoFrameCapturer(
             .setSeekParameters(SeekParameters.EXACT)
             .setMediaCodecSelector(codecSelector)
 
-        if (extractHdrFrames && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (attempt.extractHdrFrames &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
             builder.setExtractHdrFrames(true)
         }
+        return builder.build()
+    }
 
-        builder.build().use { extractor ->
-            extractor.getFrame(positionMs)
-                .get(
-                    EXTRACTION_TIMEOUT_SECONDS,
-                    TimeUnit.SECONDS,
-                )
-                .bitmap
-        }
-    }.onFailure { error ->
-        Logger.logError(
-            tag = TAG,
-            message = "Frame extraction attempt (hdr=$extractHdrFrames) failed: ${error.message}",
-        )
-    }.getOrNull()
-
-    private fun buildCodecSelector(
-        preferSoftware: Boolean,
-        dv7Fallback: Boolean,
-    ): MediaCodecSelector {
-        val base = if (preferSoftware) {
-            MediaCodecSelector.PREFER_SOFTWARE
-        } else {
-            MediaCodecSelector.DEFAULT
-        }
-        return MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            if (MimeTypes.VIDEO_DOLBY_VISION == mimeType) {
-                if (dv7Fallback) {
-                    MediaCodecUtil.getDecoderInfos(
-                        MimeTypes.VIDEO_H265,
-                        requiresSecureDecoder,
-                        requiresTunnelingDecoder,
-                    )
-                } else {
-                    base.getDecoderInfos(
-                        mimeType,
-                        requiresSecureDecoder,
-                        requiresTunnelingDecoder,
-                    ).ifEmpty {
-                        MediaCodecUtil.getDecoderInfos(
-                            MimeTypes.VIDEO_H265,
-                            requiresSecureDecoder,
-                            requiresTunnelingDecoder,
-                        )
-                    }
-                }
+    private fun checkoutWarmHandle(
+        mediaId: String,
+        uriString: String,
+    ): WarmExtractorHandle? {
+        var staleHandle: WarmExtractorHandle? = null
+        val matchingHandle = synchronized(warmLock) {
+            val current = warmHandle
+            warmHandle = null
+            if (current != null &&
+                current.key.mediaId == mediaId &&
+                current.key.uriString == uriString
+            ) {
+                current
             } else {
-                base.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder,
-                )
+                staleHandle = current
+                null
             }
         }
+        staleHandle?.extractor?.close()
+        return matchingHandle
+    }
+
+    private fun checkinOrCloseWarmHandle(
+        key: WarmExtractorKey,
+        extractor: FrameExtractor,
+    ): Boolean {
+        var replacedHandle: WarmExtractorHandle? = null
+        val keptWarm = synchronized(warmLock) {
+            if (keepExtractorWarm) {
+                replacedHandle = warmHandle
+                warmHandle = WarmExtractorHandle(
+                    key = key,
+                    extractor = extractor,
+                )
+                true
+            } else {
+                false
+            }
+        }
+        replacedHandle?.extractor?.close()
+        if (!keptWarm) {
+            extractor.close()
+        }
+        return keptWarm
     }
 
     private fun saveToPictures(
@@ -365,11 +506,44 @@ class VideoFrameCapturer(
         return isF16 || is1010102
     }
 
+    internal data class ExtractionAttempt(
+        val extractHdrFrames: Boolean,
+        val rewriteDolbyVisionToBaseLayer: Boolean,
+        val preferSoftwareDecoder: Boolean,
+    )
+
+    private data class WarmExtractorKey(
+        val mediaId: String,
+        val uriString: String,
+        val attempt: ExtractionAttempt,
+    )
+
+    private class WarmExtractorHandle(
+        val key: WarmExtractorKey,
+        val extractor: FrameExtractor,
+    )
+
+    private class ExtractedFrame(
+        val bitmap: Bitmap,
+        val isHdrBuffer: Boolean,
+        val ownedByWarmCache: Boolean,
+    )
+
+    private class ExtractionOutcome(
+        val extracted: ExtractedFrame?,
+        val error: Throwable? = null,
+        val errorMessage: String? = null,
+    )
+
     companion object {
         private const val TAG = "VideoFrameCapturer"
         private const val SCREENSHOT_FOLDER = "NextPlayer"
-        private const val EXTRACTION_TIMEOUT_SECONDS = 15L
+        private const val EXTRACTION_TIMEOUT_SECONDS = 30L
+        private const val MAX_TIMEOUT_RETRIES = 2
+        private const val MAX_ERROR_MESSAGE_LENGTH = 160
         private const val MAX_TITLE_LENGTH = 64
+        private const val PLAYBACK_ERROR_IO_MIN = 2000
+        private const val PLAYBACK_ERROR_IO_MAX = 2999
         private val VIDEO_EXTENSIONS = setOf(
             "mkv",
             "mp4",
@@ -385,6 +559,173 @@ class VideoFrameCapturer(
             "mpeg",
             "3gp",
         )
+
+        internal fun buildExtractionPlan(
+            isHdr: Boolean,
+            dv7Fallback: Boolean,
+            sampleMimeType: String?,
+            codecs: String?,
+            supportsHdrExtraction: Boolean,
+        ): List<ExtractionAttempt> {
+            val wantHdr = isHdr && supportsHdrExtraction
+            val isDolbyVision = sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
+            val isProfile5 = isDolbyVision &&
+                DolbyVisionBaseLayerExtractorsFactory.isDolbyVisionProfile5(codecs = codecs)
+            val mightBeDolbyVision = isDolbyVision || sampleMimeType.isNullOrBlank()
+
+            if (isProfile5) {
+                return buildList {
+                    if (wantHdr) {
+                        add(
+                            ExtractionAttempt(
+                                extractHdrFrames = true,
+                                rewriteDolbyVisionToBaseLayer = false,
+                                preferSoftwareDecoder = false,
+                            ),
+                        )
+                    }
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = false,
+                            rewriteDolbyVisionToBaseLayer = false,
+                            preferSoftwareDecoder = false,
+                        ),
+                    )
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = false,
+                            rewriteDolbyVisionToBaseLayer = false,
+                            preferSoftwareDecoder = true,
+                        ),
+                    )
+                }
+            }
+
+            if (mightBeDolbyVision) {
+                val preferBaseLayerFirst = dv7Fallback || sampleMimeType.isNullOrBlank()
+                return buildList {
+                    if (wantHdr) {
+                        add(
+                            ExtractionAttempt(
+                                extractHdrFrames = true,
+                                rewriteDolbyVisionToBaseLayer = preferBaseLayerFirst,
+                                preferSoftwareDecoder = false,
+                            ),
+                        )
+                        add(
+                            ExtractionAttempt(
+                                extractHdrFrames = true,
+                                rewriteDolbyVisionToBaseLayer = !preferBaseLayerFirst,
+                                preferSoftwareDecoder = false,
+                            ),
+                        )
+                        add(
+                            ExtractionAttempt(
+                                extractHdrFrames = true,
+                                rewriteDolbyVisionToBaseLayer = true,
+                                preferSoftwareDecoder = true,
+                            ),
+                        )
+                    }
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = false,
+                            rewriteDolbyVisionToBaseLayer = preferBaseLayerFirst,
+                            preferSoftwareDecoder = false,
+                        ),
+                    )
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = false,
+                            rewriteDolbyVisionToBaseLayer = !preferBaseLayerFirst,
+                            preferSoftwareDecoder = false,
+                        ),
+                    )
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = false,
+                            rewriteDolbyVisionToBaseLayer = true,
+                            preferSoftwareDecoder = true,
+                        ),
+                    )
+                }
+            }
+
+            return buildList {
+                if (wantHdr) {
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = true,
+                            rewriteDolbyVisionToBaseLayer = false,
+                            preferSoftwareDecoder = false,
+                        ),
+                    )
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = true,
+                            rewriteDolbyVisionToBaseLayer = false,
+                            preferSoftwareDecoder = true,
+                        ),
+                    )
+                }
+                add(
+                    ExtractionAttempt(
+                        extractHdrFrames = false,
+                        rewriteDolbyVisionToBaseLayer = false,
+                        preferSoftwareDecoder = false,
+                    ),
+                )
+                add(
+                    ExtractionAttempt(
+                        extractHdrFrames = false,
+                        rewriteDolbyVisionToBaseLayer = false,
+                        preferSoftwareDecoder = true,
+                    ),
+                )
+            }
+        }
+
+        internal fun unwrapExecutionException(throwable: Throwable): Throwable {
+            var current: Throwable = throwable
+            while (current is ExecutionException && current.cause != null) {
+                current = current.cause!!
+            }
+            return current
+        }
+
+        internal fun isImmediateAbortError(throwable: Throwable): Boolean {
+            val unwrapped = unwrapExecutionException(throwable = throwable)
+            if (unwrapped is InterruptedException) {
+                return true
+            }
+            if (unwrapped is PlaybackException) {
+                return unwrapped.errorCode in PLAYBACK_ERROR_IO_MIN..PLAYBACK_ERROR_IO_MAX
+            }
+            return false
+        }
+
+        internal fun formatExtractionError(throwable: Throwable?): String {
+            if (throwable == null) return "Could not extract video frame"
+            val unwrapped = unwrapExecutionException(throwable = throwable)
+            val message = when (unwrapped) {
+                is TimeoutException ->
+                    "Timed out extracting frame (${EXTRACTION_TIMEOUT_SECONDS}s)"
+
+                is PlaybackException -> {
+                    val detail = unwrapped.cause?.message?.takeIf { it.isNotBlank() }
+                        ?: unwrapped.message?.takeIf { it.isNotBlank() }
+                    if (detail != null) {
+                        "${unwrapped.errorCodeName}: $detail"
+                    } else {
+                        unwrapped.errorCodeName
+                    }
+                }
+
+                else -> unwrapped.message?.takeIf { it.isNotBlank() }
+                    ?: unwrapped.javaClass.simpleName
+            }
+            return message.take(MAX_ERROR_MESSAGE_LENGTH)
+        }
 
         internal fun buildScreenshotFileName(
             title: String,

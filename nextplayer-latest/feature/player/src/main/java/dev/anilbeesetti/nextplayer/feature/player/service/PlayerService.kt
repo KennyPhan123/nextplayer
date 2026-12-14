@@ -865,6 +865,7 @@ class PlayerService : MediaSessionService() {
                         CustomCommands.FRAME_NAV_ENABLED_KEY,
                         false,
                     )
+                    videoFrameCapturer.setKeepWarm(keepWarm = enabled)
                     if (enabled) {
                         player.isScrubbingModeEnabled = false
                         player.setSeekParameters(SeekParameters.EXACT)
@@ -1158,6 +1159,9 @@ class PlayerService : MediaSessionService() {
         artworkLoadJob?.cancel()
         resolveTitleJob?.cancel()
         resetFrameTracking()
+        if (::videoFrameCapturer.isInitialized) {
+            videoFrameCapturer.release()
+        }
         dataSourceFactory.onHttpFilenameResolved = null
         audioOutputRouteDetector?.stop()
         audioOutputRouteDetector = null
@@ -1184,6 +1188,9 @@ class PlayerService : MediaSessionService() {
         currentVideoFormat = null
         pendingStepFrameDeferred.getAndSet(null)?.cancel()
         stepBackwardHistoryPtsUs.clear()
+        if (::videoFrameCapturer.isInitialized) {
+            videoFrameCapturer.clearWarmCache()
+        }
     }
 
     private fun buildFrameInfo(player: ExoPlayer): FrameInfo {
@@ -1321,6 +1328,8 @@ class PlayerService : MediaSessionService() {
             hdrStaticInfo = colorInfo?.hdrStaticInfo,
             pngCompressionLevel = pngCompressionLevel,
             dv7Fallback = playerPreferences.dv7Fallback,
+            sampleMimeType = videoFmt?.sampleMimeType,
+            codecs = videoFmt?.codecs,
         )
     }
 
