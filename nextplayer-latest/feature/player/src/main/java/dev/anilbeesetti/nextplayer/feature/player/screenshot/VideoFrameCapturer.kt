@@ -8,8 +8,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.OptIn
-import androidx.media3.common.C
-import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -20,6 +18,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.inspector.frame.FrameExtractor
 import dev.anilbeesetti.nextplayer.core.common.Logger
+import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -29,9 +28,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Extracts a full-native-resolution video frame via Media3 [FrameExtractor] and saves it into
- * `Pictures/NextPlayer` with zero scaling and lossless encoding (or Ultra HDR Gainmap JPEG on
- * Android 14+ when selected for HDR content).
+ * Extracts a full-native-resolution video frame via Media3 [FrameExtractor], applies cinema-grade
+ * BT.2390 SDR tone-mapping when the source is HDR, and saves a lossless 8-bit RGB PNG with
+ * configurable DEFLATE compression (0-9) into `Pictures/NextPlayer`.
  */
 @OptIn(UnstableApi::class)
 class VideoFrameCapturer(
@@ -43,14 +42,13 @@ class VideoFrameCapturer(
         positionMs: Long,
         title: String,
         isHdr: Boolean,
-        sourceColorTransfer: Int = Format.NO_VALUE,
         hdrStaticInfo: ByteArray? = null,
-        requestedFormat: ScreenshotFormat,
+        pngCompressionLevel: Int = PlayerPreferences.DEFAULT_SCREENSHOT_PNG_COMPRESSION,
         dv7Fallback: Boolean,
     ): FrameCaptureResult = withContext(Dispatchers.IO) {
-        val effectiveFormat = resolveEffectiveFormat(
-            isHdr = isHdr,
-            requestedFormat = requestedFormat,
+        val clampedCompression = pngCompressionLevel.coerceIn(
+            minimumValue = PlayerPreferences.MIN_SCREENSHOT_PNG_COMPRESSION,
+            maximumValue = PlayerPreferences.MAX_SCREENSHOT_PNG_COMPRESSION,
         )
         val uri = mediaItem.localConfiguration?.uri
             ?: return@withContext FrameCaptureResult(
@@ -74,54 +72,51 @@ class VideoFrameCapturer(
 
         val (extractedBitmap, extractedHdrBuffer) = extraction
         val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(hdrStaticInfo = hdrStaticInfo)
-        val finalBitmap: Bitmap
-        val finalFormat: ScreenshotFormat
+        val sdrBitmap: Bitmap
         try {
-            val converted = convertExtractedBitmap(
-                extractedBitmap = extractedBitmap,
-                extractedHdrBuffer = extractedHdrBuffer,
-                effectiveFormat = effectiveFormat,
-                sourcePeakNits = sourcePeakNits,
-            )
-            finalBitmap = converted.first
-            finalFormat = converted.second
+            sdrBitmap = if (extractedHdrBuffer && isHighBitDepthBitmap(extractedBitmap)) {
+                HdrColorPipeline.createCinemaSdrBitmap(
+                    hdrBitmap = extractedBitmap,
+                    sourcePeakNits = sourcePeakNits,
+                ) ?: extractedBitmap
+            } else {
+                extractedBitmap
+            }
         } catch (e: Exception) {
             if (!extractedBitmap.isRecycled) extractedBitmap.recycle()
             Logger.logError(
                 tag = TAG,
-                message = "HDR color conversion failed: ${e.message}",
+                message = "HDR tone-mapping failed: ${e.message}",
             )
             return@withContext FrameCaptureResult(
                 success = false,
-                errorMessage = e.message ?: "HDR color conversion failed",
+                errorMessage = e.message ?: "HDR tone-mapping failed",
             )
         }
-        if (finalBitmap !== extractedBitmap && !extractedBitmap.isRecycled) {
+        if (sdrBitmap !== extractedBitmap && !extractedBitmap.isRecycled) {
             extractedBitmap.recycle()
         }
 
         try {
-            val isUltraHdrJpeg = finalFormat == ScreenshotFormat.ULTRA_HDR &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                finalBitmap.hasGainmap()
-            val extension = if (isUltraHdrJpeg) "jpg" else "png"
-            val mimeType = if (isUltraHdrJpeg) "image/jpeg" else "image/png"
             val fileName = buildScreenshotFileName(
                 title = title,
                 positionMs = positionMs,
-                extension = extension,
+                extension = "png",
             )
             val saved = saveToPictures(
                 fileName = fileName,
-                mimeType = mimeType,
+                mimeType = "image/png",
             ) { outputStream ->
-                writeBitmap(
-                    bitmap = finalBitmap,
-                    format = finalFormat,
-                    sourceColorTransfer = sourceColorTransfer,
-                    isUltraHdrJpeg = isUltraHdrJpeg,
-                    output = outputStream,
-                )
+                BufferedOutputStream(
+                    outputStream,
+                    65_536,
+                ).use { buffered ->
+                    LosslessPngEncoder.encodeSdrBitmapToRgb8Png(
+                        bitmap = sdrBitmap,
+                        compressionLevel = clampedCompression,
+                        output = buffered,
+                    )
+                }
             }
             if (!saved) {
                 return@withContext FrameCaptureResult(
@@ -129,20 +124,12 @@ class VideoFrameCapturer(
                     errorMessage = "Failed to save image to gallery",
                 )
             }
-            val label = buildFormatLabel(
-                width = finalBitmap.width,
-                height = finalBitmap.height,
-                format = finalFormat,
-                isHdrSource = isHdr,
-                sourceColorTransfer = sourceColorTransfer,
-                isUltraHdrJpeg = isUltraHdrJpeg,
-                bitmap = finalBitmap,
-            )
+            val label = "${sdrBitmap.width}x${sdrBitmap.height} · PNG (L$clampedCompression)"
             FrameCaptureResult(
                 success = true,
                 fileName = fileName,
-                width = finalBitmap.width,
-                height = finalBitmap.height,
+                width = sdrBitmap.width,
+                height = sdrBitmap.height,
                 formatLabel = label,
             )
         } catch (e: Exception) {
@@ -155,63 +142,10 @@ class VideoFrameCapturer(
                 errorMessage = e.message ?: "Failed to save screenshot",
             )
         } finally {
-            if (!finalBitmap.isRecycled) {
-                finalBitmap.recycle()
+            if (!sdrBitmap.isRecycled) {
+                sdrBitmap.recycle()
             }
         }
-    }
-
-    private fun convertExtractedBitmap(
-        extractedBitmap: Bitmap,
-        extractedHdrBuffer: Boolean,
-        effectiveFormat: ScreenshotFormat,
-        sourcePeakNits: Float,
-    ): Pair<Bitmap, ScreenshotFormat> {
-        if (!extractedHdrBuffer || !isHighBitDepthBitmap(extractedBitmap)) {
-            return extractedBitmap to ScreenshotFormat.LOSSLESS_SDR_PNG
-        }
-        return when (effectiveFormat) {
-            ScreenshotFormat.LOSSLESS_HDR_PNG ->
-                extractedBitmap to ScreenshotFormat.LOSSLESS_HDR_PNG
-
-            ScreenshotFormat.ULTRA_HDR -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val ultraHdr = HdrColorPipeline.createCinemaUltraHdrBitmap(
-                        hdrBitmap = extractedBitmap,
-                        sourcePeakNits = sourcePeakNits,
-                    )
-                    if (ultraHdr != null) {
-                        ultraHdr to ScreenshotFormat.ULTRA_HDR
-                    } else {
-                        extractedBitmap to ScreenshotFormat.LOSSLESS_HDR_PNG
-                    }
-                } else {
-                    extractedBitmap to ScreenshotFormat.LOSSLESS_SDR_PNG
-                }
-            }
-
-            ScreenshotFormat.LOSSLESS_SDR_PNG -> {
-                val sdr = HdrColorPipeline.createCinemaSdrBitmap(
-                    hdrBitmap = extractedBitmap,
-                    sourcePeakNits = sourcePeakNits,
-                )
-                if (sdr != null) {
-                    sdr to ScreenshotFormat.LOSSLESS_SDR_PNG
-                } else {
-                    extractedBitmap to ScreenshotFormat.LOSSLESS_SDR_PNG
-                }
-            }
-        }
-    }
-
-    private fun resolveEffectiveFormat(
-        isHdr: Boolean,
-        requestedFormat: ScreenshotFormat,
-    ): ScreenshotFormat {
-        if (!isHdr || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return ScreenshotFormat.LOSSLESS_SDR_PNG
-        }
-        return requestedFormat
     }
 
     private fun extractWithFallback(
@@ -229,8 +163,8 @@ class VideoFrameCapturer(
             dv7Fallback = dv7Fallback,
         )
 
-        // For HDR on API 34+, extract the exact 10-bit/16-bit optical HLG frame once and run our
-        // own BT.2390 / PQ / Ultra HDR color pipeline instead of Media3's experimental shaders.
+        // For HDR on API 34+, extract the 10-bit/16-bit optical HLG frame so our BT.2390 203-nit
+        // tone-mapper produces madVR-matched brightness instead of Media3's darker 500-nit curve.
         val wantHdrBuffer = isHdr &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         if (wantHdrBuffer) {
@@ -242,7 +176,7 @@ class VideoFrameCapturer(
             )?.let { return it to true }
         }
 
-        // Fallback to Media3 SDR hardware extraction (or primary path for SDR sources).
+        // Primary path for SDR videos (and fallback if HDR GPU extraction fails).
         tryExtractFrame(
             mediaItem = mediaItem,
             positionMs = positionMs,
@@ -336,38 +270,6 @@ class VideoFrameCapturer(
         }
     }
 
-    private fun writeBitmap(
-        bitmap: Bitmap,
-        format: ScreenshotFormat,
-        sourceColorTransfer: Int,
-        isUltraHdrJpeg: Boolean,
-        output: OutputStream,
-    ): Boolean = BufferedOutputStream(
-        output,
-        65_536,
-    ).use { buffered ->
-        when {
-            isUltraHdrJpeg -> bitmap.compress(
-                Bitmap.CompressFormat.JPEG,
-                100,
-                buffered,
-            )
-
-            format == ScreenshotFormat.LOSSLESS_HDR_PNG ->
-                LosslessPngEncoder.encodeHdrBitmapToPng16(
-                    bitmap = bitmap,
-                    sourceColorTransfer = sourceColorTransfer,
-                    output = buffered,
-                )
-
-            else -> bitmap.compress(
-                Bitmap.CompressFormat.PNG,
-                100,
-                buffered,
-            )
-        }
-    }
-
     private fun saveToPictures(
         fileName: String,
         mimeType: String,
@@ -453,32 +355,6 @@ class VideoFrameCapturer(
             file.delete()
         }
         return written
-    }
-
-    private fun buildFormatLabel(
-        width: Int,
-        height: Int,
-        format: ScreenshotFormat,
-        isHdrSource: Boolean,
-        sourceColorTransfer: Int,
-        isUltraHdrJpeg: Boolean,
-        bitmap: Bitmap,
-    ): String {
-        val modeLabel = when {
-            isUltraHdrJpeg -> "Ultra HDR"
-            format == ScreenshotFormat.LOSSLESS_HDR_PNG &&
-                isHighBitDepthBitmap(bitmap) -> {
-                if (sourceColorTransfer != C.COLOR_TRANSFER_HLG) {
-                    "16-bit HDR10 PQ PNG"
-                } else {
-                    "16-bit HLG PNG"
-                }
-            }
-
-            isHdrSource -> "SDR PNG (BT.2390)"
-            else -> "Lossless PNG"
-        }
-        return "${width}x$height · $modeLabel"
     }
 
     private fun isHighBitDepthBitmap(bitmap: Bitmap): Boolean {

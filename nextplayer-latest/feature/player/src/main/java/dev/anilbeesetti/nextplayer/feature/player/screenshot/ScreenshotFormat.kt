@@ -1,17 +1,5 @@
 package dev.anilbeesetti.nextplayer.feature.player.screenshot
 
-enum class ScreenshotFormat {
-    LOSSLESS_HDR_PNG,
-    ULTRA_HDR,
-    LOSSLESS_SDR_PNG,
-    ;
-
-    companion object {
-        fun fromNameOrDefault(name: String?): ScreenshotFormat =
-            entries.find { it.name == name } ?: LOSSLESS_HDR_PNG
-    }
-}
-
 data class FrameInfo(
     val positionUs: Long = 0L,
     val durationMs: Long = 0L,

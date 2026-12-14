@@ -10,7 +10,6 @@ import androidx.media3.extractor.metadata.Chapter
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.model.VideoContentScale
 import dev.anilbeesetti.nextplayer.feature.player.extensions.noRippleClickable
-import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 
@@ -26,7 +25,7 @@ fun BoxScope.OverlayShowView(
     enableVolumeBoost: Boolean = false,
     centerMixLevelDb: Int = PlayerPreferences.DEFAULT_CENTER_MIX_LEVEL_DB,
     subtitlePinToVideo: Boolean = true,
-    selectedScreenshotFormat: ScreenshotFormat = ScreenshotFormat.LOSSLESS_HDR_PNG,
+    screenshotPngCompression: Int = PlayerPreferences.DEFAULT_SCREENSHOT_PNG_COMPRESSION,
     chapters: List<Chapter>,
     currentChapterIndex: Int,
     onChapterSelected: (Chapter) -> Unit,
@@ -42,7 +41,7 @@ fun BoxScope.OverlayShowView(
     onEnableVolumeBoostChanged: (Boolean) -> Unit = {},
     onCenterMixLevelChanged: (Int) -> Unit = {},
     onSubtitlePinToVideoChanged: (Boolean) -> Unit = {},
-    onScreenshotFormatChanged: (ScreenshotFormat) -> Unit = {},
+    onScreenshotPngCompressionChanged: (Int) -> Unit = {},
 ) {
     Box(
         modifier = Modifier
@@ -116,8 +115,8 @@ fun BoxScope.OverlayShowView(
     FrameNavigationView(
         show = overlayView == OverlayView.FRAME_NAVIGATION,
         player = player,
-        selectedFormat = selectedScreenshotFormat,
-        onFormatChanged = onScreenshotFormatChanged,
+        pngCompressionLevel = screenshotPngCompression,
+        onPngCompressionLevelChanged = onScreenshotPngCompressionChanged,
         onDismiss = onDismiss,
     )
 }

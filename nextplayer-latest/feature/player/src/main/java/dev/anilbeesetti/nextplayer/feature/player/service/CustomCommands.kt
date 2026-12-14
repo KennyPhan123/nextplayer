@@ -11,7 +11,6 @@ import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameCaptureResult
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
-import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import kotlinx.coroutines.guava.await
 
@@ -71,7 +70,7 @@ enum class CustomCommands(val customAction: String) {
         const val FRAME_WIDTH_KEY = "frame_width"
         const val FRAME_HEIGHT_KEY = "frame_height"
         const val FRAME_IS_HDR_KEY = "frame_is_hdr"
-        const val SCREENSHOT_FORMAT_KEY = "screenshot_format"
+        const val SCREENSHOT_PNG_COMPRESSION_KEY = "screenshot_png_compression"
         const val CAPTURE_SUCCESS_KEY = "capture_success"
         const val CAPTURE_FILE_NAME_KEY = "capture_file_name"
         const val CAPTURE_FORMAT_LABEL_KEY = "capture_format_label"
@@ -331,11 +330,13 @@ suspend fun MediaController.stepFrame(direction: Int): FrameInfo {
     return result.extras.toFrameInfo()
 }
 
-suspend fun MediaController.captureOriginalFrame(format: ScreenshotFormat): FrameCaptureResult {
+suspend fun MediaController.captureOriginalFrame(
+    pngCompressionLevel: Int,
+): FrameCaptureResult {
     val args = Bundle().apply {
-        putString(
-            CustomCommands.SCREENSHOT_FORMAT_KEY,
-            format.name,
+        putInt(
+            CustomCommands.SCREENSHOT_PNG_COMPRESSION_KEY,
+            pngCompressionLevel,
         )
     }
     val result = sendCustomCommand(

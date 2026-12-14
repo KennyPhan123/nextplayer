@@ -14,30 +14,6 @@ import org.junit.Test
 class LosslessPngEncoderTest {
 
     @Test
-    fun `scale10BitTo16Bit expands endpoints and mid values exactly`() {
-        assertEquals(
-            0,
-            LosslessPngEncoder.scale10BitTo16Bit(0),
-        )
-        assertEquals(
-            65_535,
-            LosslessPngEncoder.scale10BitTo16Bit(1023),
-        )
-        assertEquals(
-            32_800,
-            LosslessPngEncoder.scale10BitTo16Bit(512),
-        )
-        assertEquals(
-            0,
-            LosslessPngEncoder.scale10BitTo16Bit(-5),
-        )
-        assertEquals(
-            65_535,
-            LosslessPngEncoder.scale10BitTo16Bit(2000),
-        )
-    }
-
-    @Test
     fun `halfFloatToUnitFloat decodes IEEE 754 binary16 accurately`() {
         assertEquals(
             0f,
@@ -54,7 +30,6 @@ class LosslessPngEncoderTest {
             LosslessPngEncoder.halfFloatToUnitFloat(0x3C00.toShort()),
             1e-6f,
         )
-        // Values > 1.0 (e.g. 2.0f = 0x4000) clamp to 1.0f; negative values clamp to 0.0f.
         assertEquals(
             1.0f,
             LosslessPngEncoder.halfFloatToUnitFloat(0x4000.toShort()),
@@ -65,7 +40,6 @@ class LosslessPngEncoderTest {
             LosslessPngEncoder.halfFloatToUnitFloat(0xBC00.toShort()),
             1e-6f,
         )
-        // NaN (0x7E00) becomes 0f safely.
         assertEquals(
             0f,
             LosslessPngEncoder.halfFloatToUnitFloat(0x7E00.toShort()),
@@ -74,221 +48,95 @@ class LosslessPngEncoderTest {
     }
 
     @Test
-    fun `encodeRgb16FromRgba1010102 produces valid 16-bit lossless HDR PNG with cICP`() {
-        val width = 3
-        val height = 2
-        val expected10Bit = arrayOf(
-            intArrayOf(
-                1023,
-                0,
-                512,
-            ),
-            intArrayOf(
-                256,
-                768,
-                128,
-            ),
-            intArrayOf(
-                0,
-                1023,
-                1023,
-            ),
-            intArrayOf(
-                50,
-                100,
-                150,
-            ),
-            intArrayOf(
-                999,
-                888,
-                777,
-            ),
-            intArrayOf(
-                1,
+    fun `encodeRgb8SrgbFromArgb round-trips bit-for-bit across compression levels 0 to 9`() {
+        val width = 32
+        val height = 16
+        val argbPixels = IntArray(width * height) { idx ->
+            val x = idx % width
+            val y = idx / width
+            val r = (x * 8) and 0xFF
+            val g = (y * 16) and 0xFF
+            val b = ((x + y) * 5) and 0xFF
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        val sizesByLevel = mutableMapOf<Int, Int>()
+        for (level in listOf(
+            0,
+            1,
+            4,
+            9,
+        )) {
+            val out = ByteArrayOutputStream()
+            LosslessPngEncoder.encodeRgb8SrgbFromArgb(
+                width = width,
+                height = height,
+                argbPixels = argbPixels,
+                compressionLevel = level,
+                output = out,
+            )
+            val png = out.toByteArray()
+            sizesByLevel[level] = png.size
+
+            val parsed = parseAndVerifyPng(png = png)
+            assertEquals(
+                width,
+                parsed.width,
+            )
+            assertEquals(
+                height,
+                parsed.height,
+            )
+            assertEquals(
+                8,
+                parsed.bitDepth,
+            )
+            assertEquals(
                 2,
-                3,
-            ),
-        )
-        val packed = IntArray(width * height) { idx ->
-            val (r, g, b) = expected10Bit[idx]
-            (3 shl 30) or (b shl 20) or (g shl 10) or r
+                parsed.colorType,
+            )
+            assertTrue(parsed.hasSrgbChunk)
+            assertTrue(parsed.hasGamaChunk)
+            assertNotNull(parsed.cicpBytes)
+            assertArrayEquals(
+                byteArrayOf(
+                    1,
+                    13,
+                    0,
+                    1,
+                ),
+                parsed.cicpBytes,
+            )
+            assertTrue(parsed.cicpBeforeIdat)
+
+            val rawRgb8 = decodeRgb8Scanlines(
+                idat = parsed.idatData,
+                width = width,
+                height = height,
+                expectedFilter = if (level == 0) 0 else 1,
+            )
+            for (i in argbPixels.indices) {
+                val base = i * 3
+                val expectedR = (argbPixels[i] ushr 16) and 0xFF
+                val expectedG = (argbPixels[i] ushr 8) and 0xFF
+                val expectedB = argbPixels[i] and 0xFF
+                assertEquals(
+                    expectedR,
+                    rawRgb8[base].toInt() and 0xFF,
+                )
+                assertEquals(
+                    expectedG,
+                    rawRgb8[base + 1].toInt() and 0xFF,
+                )
+                assertEquals(
+                    expectedB,
+                    rawRgb8[base + 2].toInt() and 0xFF,
+                )
+            }
         }
 
-        val out = ByteArrayOutputStream()
-        LosslessPngEncoder.encodeRgb16FromRgba1010102(
-            width = width,
-            height = height,
-            pixels = packed,
-            cicp = LosslessPngEncoder.CicpColorInfo.BT2020_HLG,
-            output = out,
-        )
-
-        val png = out.toByteArray()
-        val parsed = parseAndVerifyPng(png = png)
-
-        assertEquals(
-            width,
-            parsed.width,
-        )
-        assertEquals(
-            height,
-            parsed.height,
-        )
-        assertEquals(
-            16,
-            parsed.bitDepth,
-        )
-        assertEquals(
-            2,
-            parsed.colorType,
-        )
-        assertNotNull(parsed.cicpBytes)
-        assertArrayEquals(
-            byteArrayOf(
-                9,
-                18,
-                0,
-                1,
-            ),
-            parsed.cicpBytes,
-        )
-        assertTrue(parsed.cicpBeforeIdat)
-
-        // Verify bit-for-bit lossless pixel round-trip after PNG Sub unfiltering.
-        val rawRgb16 = decodeSubFilteredRgb16(
-            idat = parsed.idatData,
-            width = width,
-            height = height,
-        )
-        for (i in expected10Bit.indices) {
-            val base = i * 6
-            val r = ((rawRgb16[base].toInt() and 0xFF) shl 8) or
-                (rawRgb16[base + 1].toInt() and 0xFF)
-            val g = ((rawRgb16[base + 2].toInt() and 0xFF) shl 8) or
-                (rawRgb16[base + 3].toInt() and 0xFF)
-            val b = ((rawRgb16[base + 4].toInt() and 0xFF) shl 8) or
-                (rawRgb16[base + 5].toInt() and 0xFF)
-            assertEquals(
-                LosslessPngEncoder.scale10BitTo16Bit(expected10Bit[i][0]),
-                r,
-            )
-            assertEquals(
-                LosslessPngEncoder.scale10BitTo16Bit(expected10Bit[i][1]),
-                g,
-            )
-            assertEquals(
-                LosslessPngEncoder.scale10BitTo16Bit(expected10Bit[i][2]),
-                b,
-            )
-        }
-    }
-
-    @Test
-    fun `encodeRgb16FromRgbaF16 produces valid 16-bit lossless HDR PNG with PQ cICP`() {
-        val width = 2
-        val height = 1
-        // Pixel 0: (1.0, 0.5, 0.0, 1.0); Pixel 1: (0.0, 1.0, 0.5, 1.0)
-        val halfChannels = shortArrayOf(
-            0x3C00.toShort(),
-            0x3800.toShort(),
-            0x0000.toShort(),
-            0x3C00.toShort(),
-            0x0000.toShort(),
-            0x3C00.toShort(),
-            0x3800.toShort(),
-            0x3C00.toShort(),
-        )
-
-        val out = ByteArrayOutputStream()
-        LosslessPngEncoder.encodeRgb16FromRgbaF16(
-            width = width,
-            height = height,
-            halfChannels = halfChannels,
-            cicp = LosslessPngEncoder.CicpColorInfo.BT2020_PQ,
-            output = out,
-        )
-
-        val parsed = parseAndVerifyPng(png = out.toByteArray())
-        assertArrayEquals(
-            byteArrayOf(
-                9,
-                16,
-                0,
-                1,
-            ),
-            parsed.cicpBytes,
-        )
-        val rawRgb16 = decodeSubFilteredRgb16(
-            idat = parsed.idatData,
-            width = width,
-            height = height,
-        )
-        val r0 = ((rawRgb16[0].toInt() and 0xFF) shl 8) or (rawRgb16[1].toInt() and 0xFF)
-        val g0 = ((rawRgb16[2].toInt() and 0xFF) shl 8) or (rawRgb16[3].toInt() and 0xFF)
-        val b0 = ((rawRgb16[4].toInt() and 0xFF) shl 8) or (rawRgb16[5].toInt() and 0xFF)
-        assertEquals(
-            65_535,
-            r0,
-        )
-        assertEquals(
-            32_768,
-            g0,
-        )
-        assertEquals(
-            0,
-            b0,
-        )
-    }
-
-    @Test
-    fun `encodeRgb16FromRgba1010102 with convertHlgToPq outputs exact PQ 16-bit PNG`() {
-        // HLG 0.5 -> 83.33 nits -> PQ ~0.489 (~32046); HLG 1.0 -> 1000 nits -> PQ ~0.752 (~49270)
-        val hlgMid = 512
-        val hlgMax = 1023
-        val pixels = intArrayOf(
-            (3 shl 30) or (hlgMax shl 20) or (hlgMid shl 10) or 0,
-        )
-
-        val out = ByteArrayOutputStream()
-        LosslessPngEncoder.encodeRgb16FromRgba1010102(
-            width = 1,
-            height = 1,
-            pixels = pixels,
-            cicp = LosslessPngEncoder.CicpColorInfo.BT2020_PQ,
-            convertHlgToPq = true,
-            output = out,
-        )
-
-        val parsed = parseAndVerifyPng(png = out.toByteArray())
-        assertArrayEquals(
-            byteArrayOf(
-                9,
-                16,
-                0,
-                1,
-            ),
-            parsed.cicpBytes,
-        )
-        val rawRgb16 = decodeSubFilteredRgb16(
-            idat = parsed.idatData,
-            width = 1,
-            height = 1,
-        )
-        val r = ((rawRgb16[0].toInt() and 0xFF) shl 8) or (rawRgb16[1].toInt() and 0xFF)
-        val g = ((rawRgb16[2].toInt() and 0xFF) shl 8) or (rawRgb16[3].toInt() and 0xFF)
-        val b = ((rawRgb16[4].toInt() and 0xFF) shl 8) or (rawRgb16[5].toInt() and 0xFF)
-        assertEquals(
-            0,
-            r,
-        )
-        assertEquals(
-            HdrColorPipeline.hlg10BitToPq16BitLut[hlgMid],
-            g,
-        )
-        assertEquals(
-            HdrColorPipeline.hlg10BitToPq16BitLut[hlgMax],
-            b,
-        )
+        // Level 9 compressed PNG must be strictly smaller than level 0 uncompressed PNG.
+        assertTrue(sizesByLevel[9]!! < sizesByLevel[0]!!)
     }
 
     private data class ParsedPng(
@@ -296,6 +144,8 @@ class LosslessPngEncoderTest {
         val height: Int,
         val bitDepth: Int,
         val colorType: Int,
+        val hasSrgbChunk: Boolean,
+        val hasGamaChunk: Boolean,
         val cicpBytes: ByteArray?,
         val cicpBeforeIdat: Boolean,
         val idatData: ByteArray,
@@ -327,6 +177,8 @@ class LosslessPngEncoderTest {
         var height = 0
         var bitDepth = 0
         var colorType = 0
+        var hasSrgb = false
+        var hasGama = false
         var cicpBytes: ByteArray? = null
         var seenIdat = false
         var cicpBeforeIdat = false
@@ -363,6 +215,10 @@ class LosslessPngEncoderTest {
                     colorType = ihdr.get().toInt() and 0xFF
                 }
 
+                "sRGB" -> hasSrgb = true
+
+                "gAMA" -> hasGama = true
+
                 "cICP" -> {
                     cicpBytes = data
                     cicpBeforeIdat = !seenIdat
@@ -384,16 +240,19 @@ class LosslessPngEncoderTest {
             height = height,
             bitDepth = bitDepth,
             colorType = colorType,
+            hasSrgbChunk = hasSrgb,
+            hasGamaChunk = hasGama,
             cicpBytes = cicpBytes,
             cicpBeforeIdat = cicpBeforeIdat,
             idatData = idatStream.toByteArray(),
         )
     }
 
-    private fun decodeSubFilteredRgb16(
+    private fun decodeRgb8Scanlines(
         idat: ByteArray,
         width: Int,
         height: Int,
+        expectedFilter: Int,
     ): ByteArray {
         val inflater = Inflater()
         val decompressed = ByteArrayOutputStream()
@@ -414,20 +273,30 @@ class LosslessPngEncoderTest {
         }
 
         val scanlines = decompressed.toByteArray()
-        val rowBytes = width * 6
+        val rowBytes = width * 3
         val output = ByteArray(rowBytes * height)
         for (y in 0 until height) {
             val srcOffset = y * (rowBytes + 1)
             val filterType = scanlines[srcOffset].toInt() and 0xFF
             assertEquals(
-                1,
+                expectedFilter,
                 filterType,
             )
             val dstOffset = y * rowBytes
-            for (i in 0 until rowBytes) {
-                val filtered = scanlines[srcOffset + 1 + i].toInt() and 0xFF
-                val left = if (i >= 6) output[dstOffset + i - 6].toInt() and 0xFF else 0
-                output[dstOffset + i] = ((filtered + left) and 0xFF).toByte()
+            if (filterType == 0) {
+                System.arraycopy(
+                    scanlines,
+                    srcOffset + 1,
+                    output,
+                    dstOffset,
+                    rowBytes,
+                )
+            } else {
+                for (i in 0 until rowBytes) {
+                    val filtered = scanlines[srcOffset + 1 + i].toInt() and 0xFF
+                    val left = if (i >= 3) output[dstOffset + i - 3].toInt() and 0xFF else 0
+                    output[dstOffset + i] = ((filtered + left) and 0xFF).toByte()
+                }
             }
         }
         return output

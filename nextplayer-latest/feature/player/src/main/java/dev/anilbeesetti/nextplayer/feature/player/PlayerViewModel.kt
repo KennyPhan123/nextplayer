@@ -99,6 +99,9 @@ class PlayerViewModel(
             is PlayerAction.UpdateCenterMixLevel -> updateCenterMixLevel(action.levelDb)
 
             is PlayerAction.SetSubtitlePinToVideo -> setSubtitlePinToVideo(action.enabled)
+
+            is PlayerAction.UpdateScreenshotPngCompression ->
+                updateScreenshotPngCompression(action.level)
         }
     }
 
@@ -241,6 +244,18 @@ class PlayerViewModel(
             }
         }
     }
+
+    private fun updateScreenshotPngCompression(level: Int) {
+        val clamped = level.coerceIn(
+            minimumValue = PlayerPreferences.MIN_SCREENSHOT_PNG_COMPRESSION,
+            maximumValue = PlayerPreferences.MAX_SCREENSHOT_PNG_COMPRESSION,
+        )
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences {
+                it.copy(screenshotPngCompression = clamped)
+            }
+        }
+    }
 }
 
 @Stable
@@ -270,4 +285,5 @@ sealed interface PlayerAction {
     data class SetEnableVolumeBoost(val enabled: Boolean) : PlayerAction
     data class UpdateCenterMixLevel(val levelDb: Int) : PlayerAction
     data class SetSubtitlePinToVideo(val enabled: Boolean) : PlayerAction
+    data class UpdateScreenshotPngCompression(val level: Int) : PlayerAction
 }

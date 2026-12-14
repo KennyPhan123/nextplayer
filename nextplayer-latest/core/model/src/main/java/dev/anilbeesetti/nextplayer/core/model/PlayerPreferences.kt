@@ -45,6 +45,7 @@ data class PlayerPreferences(
     val hidePlayerButtonsBackground: Boolean = false,
     val useMaterialYouControls: Boolean = false,
     val showRemainingTime: Boolean = false,
+    val screenshotPngCompression: Int = DEFAULT_SCREENSHOT_PNG_COMPRESSION,
 
     // Audio Preferences
     val preferredAudioLanguage: String = "",
@@ -77,5 +78,8 @@ data class PlayerPreferences(
         const val DEFAULT_CENTER_MIX_LEVEL_DB = 0
         const val MIN_CENTER_MIX_LEVEL_DB = -10
         const val MAX_CENTER_MIX_LEVEL_DB = 30
+        const val DEFAULT_SCREENSHOT_PNG_COMPRESSION = 4
+        const val MIN_SCREENSHOT_PNG_COMPRESSION = 0
+        const val MAX_SCREENSHOT_PNG_COMPRESSION = 9
     }
 }

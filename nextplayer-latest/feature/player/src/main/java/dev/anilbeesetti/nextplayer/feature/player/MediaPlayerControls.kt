@@ -37,7 +37,6 @@ import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.components.requestFocusUntilLanded
 import dev.anilbeesetti.nextplayer.core.ui.components.thenIf
-import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
 import dev.anilbeesetti.nextplayer.feature.player.service.captureOriginalFrame
 import dev.anilbeesetti.nextplayer.feature.player.state.ControlsVisibilityState
 import dev.anilbeesetti.nextplayer.feature.player.state.SeekGestureState
@@ -83,9 +82,6 @@ internal fun MediaPlayerControls(
         seekIncrementMs = playerPreferences.seekIncrement.seconds.inWholeMilliseconds,
     )
     var overlayView by remember { mutableStateOf<OverlayView?>(value = null) }
-    var selectedScreenshotFormat by remember {
-        mutableStateOf(value = ScreenshotFormat.LOSSLESS_HDR_PNG)
-    }
     var isQuickCapturing by remember { mutableStateOf(value = false) }
     val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(metadataState.mediaId) {
@@ -207,7 +203,8 @@ internal fun MediaPlayerControls(
                             ).show()
                             try {
                                 val result = controller.captureOriginalFrame(
-                                    format = selectedScreenshotFormat,
+                                    pngCompressionLevel =
+                                        playerPreferences.screenshotPngCompression,
                                 )
                                 val message = if (result.success) {
                                     context.getString(
@@ -257,7 +254,7 @@ internal fun MediaPlayerControls(
                 enableVolumeBoost = playerPreferences.enableVolumeBoost,
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
                 subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
-                selectedScreenshotFormat = selectedScreenshotFormat,
+                screenshotPngCompression = playerPreferences.screenshotPngCompression,
                 onDismiss = { overlayView = null },
                 onVideoDecoderModeSelected = {
                     onAction(PlayerAction.SetVideoDecoderMode(mode = it))
@@ -287,7 +284,9 @@ internal fun MediaPlayerControls(
                 onSubtitlePinToVideoChanged = {
                     onAction(PlayerAction.SetSubtitlePinToVideo(enabled = it))
                 },
-                onScreenshotFormatChanged = { selectedScreenshotFormat = it },
+                onScreenshotPngCompressionChanged = {
+                    onAction(PlayerAction.UpdateScreenshotPngCompression(level = it))
+                },
             )
         }
     }

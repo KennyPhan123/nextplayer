@@ -157,8 +157,27 @@ class PlayerViewModelTest {
         assertFalse(viewModel.state.value.playerPreferences.subtitlePinToVideo)
 
         viewModel.onAction(PlayerAction.SetSubtitlePinToVideo(enabled = true))
+        viewModel.onAction(PlayerAction.UpdateScreenshotPngCompression(level = 9))
         runCurrent()
         assertTrue(preferences.playerPreferences.value.subtitlePinToVideo)
         assertTrue(viewModel.state.value.playerPreferences.subtitlePinToVideo)
+        assertEquals(
+            9,
+            preferences.playerPreferences.value.screenshotPngCompression,
+        )
+
+        viewModel.onAction(PlayerAction.UpdateScreenshotPngCompression(level = 42))
+        runCurrent()
+        assertEquals(
+            9,
+            preferences.playerPreferences.value.screenshotPngCompression,
+        )
+
+        viewModel.onAction(PlayerAction.UpdateScreenshotPngCompression(level = -5))
+        runCurrent()
+        assertEquals(
+            0,
+            preferences.playerPreferences.value.screenshotPngCompression,
+        )
     }
 }

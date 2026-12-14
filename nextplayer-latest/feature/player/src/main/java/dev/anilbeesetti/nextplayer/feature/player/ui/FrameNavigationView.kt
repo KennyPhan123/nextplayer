@@ -1,6 +1,5 @@
 package dev.anilbeesetti.nextplayer.feature.player.ui
 
-import android.os.Build
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -8,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -32,7 +29,6 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,7 +46,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,14 +56,15 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
+import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
-import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
 import dev.anilbeesetti.nextplayer.feature.player.service.captureOriginalFrame
 import dev.anilbeesetti.nextplayer.feature.player.service.getFrameInfo
 import dev.anilbeesetti.nextplayer.feature.player.service.setFrameNavMode
 import dev.anilbeesetti.nextplayer.feature.player.service.stepFrame
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -74,12 +73,13 @@ import kotlinx.coroutines.launch
 fun BoxScope.FrameNavigationView(
     show: Boolean,
     player: Player,
-    selectedFormat: ScreenshotFormat,
-    onFormatChanged: (ScreenshotFormat) -> Unit,
+    pngCompressionLevel: Int,
+    onPngCompressionLevelChanged: (Int) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val hapticFeedback = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val safePadding = WindowInsets.safeDrawing.asPaddingValues()
 
@@ -175,7 +175,7 @@ fun BoxScope.FrameNavigationView(
                     horizontal = 16.dp,
                     vertical = 12.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -196,11 +196,8 @@ fun BoxScope.FrameNavigationView(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer,
                             ) {
-                                val dynamicRangeTag = if (frameInfo.isHdr) "HDR" else "SDR"
-                                val resolutionBadge =
-                                    "${frameInfo.width}x${frameInfo.height} · $dynamicRangeTag"
                                 Text(
-                                    text = resolutionBadge,
+                                    text = "${frameInfo.width}x${frameInfo.height} · PNG",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(
@@ -219,31 +216,42 @@ fun BoxScope.FrameNavigationView(
                     }
                 }
 
-                val supportsHdrCapture = frameInfo.isHdr &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                if (supportsHdrCapture) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(state = rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HdrFormatChip(
-                            label = stringResource(R.string.screenshot_format_hdr_png),
-                            selected = selectedFormat == ScreenshotFormat.LOSSLESS_HDR_PNG,
-                            onClick = { onFormatChanged(ScreenshotFormat.LOSSLESS_HDR_PNG) },
-                        )
-                        HdrFormatChip(
-                            label = stringResource(R.string.screenshot_format_ultra_hdr),
-                            selected = selectedFormat == ScreenshotFormat.ULTRA_HDR,
-                            onClick = { onFormatChanged(ScreenshotFormat.ULTRA_HDR) },
-                        )
-                        HdrFormatChip(
-                            label = stringResource(R.string.screenshot_format_sdr_png),
-                            selected = selectedFormat == ScreenshotFormat.LOSSLESS_SDR_PNG,
-                            onClick = { onFormatChanged(ScreenshotFormat.LOSSLESS_SDR_PNG) },
-                        )
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.screenshot_png_compression),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        value = pngCompressionLevel.toFloat(),
+                        valueRange =
+                            PlayerPreferences.MIN_SCREENSHOT_PNG_COMPRESSION.toFloat()..
+                                PlayerPreferences.MAX_SCREENSHOT_PNG_COMPRESSION.toFloat(),
+                        steps = 8,
+                        onValueChange = { value ->
+                            val rounded = value.roundToInt()
+                            if (rounded != pngCompressionLevel) {
+                                hapticFeedback.performHapticFeedback(
+                                    HapticFeedbackType.TextHandleMove,
+                                )
+                                onPngCompressionLevelChanged(rounded)
+                            }
+                        },
+                        modifier = Modifier.weight(weight = 1f),
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.screenshot_png_compression_value,
+                            pngCompressionLevel,
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
 
                 if (durationMs > 0L) {
@@ -392,7 +400,7 @@ fun BoxScope.FrameNavigationView(
                                     isCapturing = true
                                     try {
                                         val result = controller.captureOriginalFrame(
-                                            format = selectedFormat,
+                                            pngCompressionLevel = pngCompressionLevel,
                                         )
                                         val message = if (result.success) {
                                             context.getString(
@@ -436,22 +444,4 @@ fun BoxScope.FrameNavigationView(
             }
         }
     }
-}
-
-@Composable
-private fun HdrFormatChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-            )
-        },
-    )
 }

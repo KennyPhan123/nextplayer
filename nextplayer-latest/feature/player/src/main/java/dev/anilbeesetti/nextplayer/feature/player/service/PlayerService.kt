@@ -97,7 +97,6 @@ import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameCaptureResult
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameStepperMath
-import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.VideoFrameCapturer
 import dev.anilbeesetti.nextplayer.feature.player.utils.isExplicitPlaylistItem
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
@@ -896,12 +895,13 @@ class PlayerService : MediaSessionService() {
                 CustomCommands.CAPTURE_FRAME -> {
                     val player = mediaSession?.player as? ExoPlayer
                         ?: return@future SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE)
-                    val format = ScreenshotFormat.fromNameOrDefault(
-                        name = args.getString(CustomCommands.SCREENSHOT_FORMAT_KEY),
+                    val pngCompression = args.getInt(
+                        CustomCommands.SCREENSHOT_PNG_COMPRESSION_KEY,
+                        playerPreferences.screenshotPngCompression,
                     )
                     val capture = captureCurrentFrame(
                         player = player,
-                        format = format,
+                        pngCompressionLevel = pngCompression,
                     )
                     return@future SessionResult(
                         SessionResult.RESULT_SUCCESS,
@@ -1298,7 +1298,7 @@ class PlayerService : MediaSessionService() {
 
     private suspend fun captureCurrentFrame(
         player: ExoPlayer,
-        format: ScreenshotFormat,
+        pngCompressionLevel: Int,
     ): FrameCaptureResult {
         val mediaItem = player.currentMediaItem ?: return FrameCaptureResult(
             success = false,
@@ -1310,7 +1310,6 @@ class PlayerService : MediaSessionService() {
         val videoFmt = currentVideoFormat ?: player.videoFormat
         val colorInfo = videoFmt?.colorInfo
         val isHdr = ColorInfo.isTransferHdr(colorInfo)
-        val sourceColorTransfer = colorInfo?.colorTransfer ?: Format.NO_VALUE
         val title = mediaItem.mediaMetadata.title?.toString().orEmpty().ifBlank {
             getFilenameFromUri(uri = mediaItem.localConfiguration?.uri ?: Uri.EMPTY)
         }
@@ -1319,9 +1318,8 @@ class PlayerService : MediaSessionService() {
             positionMs = positionMs,
             title = title,
             isHdr = isHdr,
-            sourceColorTransfer = sourceColorTransfer,
             hdrStaticInfo = colorInfo?.hdrStaticInfo,
-            requestedFormat = format,
+            pngCompressionLevel = pngCompressionLevel,
             dv7Fallback = playerPreferences.dv7Fallback,
         )
     }
