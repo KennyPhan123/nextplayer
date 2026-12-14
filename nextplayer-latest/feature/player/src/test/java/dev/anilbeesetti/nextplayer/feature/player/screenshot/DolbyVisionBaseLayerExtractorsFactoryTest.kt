@@ -337,12 +337,12 @@ class DolbyVisionBaseLayerExtractorsFactoryTest {
         )
         val timeout = TimeoutException("timed out")
 
-        assertTrue(VideoFrameCapturer.isImmediateAbortError(throwable = ioError))
-        assertFalse(VideoFrameCapturer.isImmediateAbortError(throwable = decoderError))
-        assertFalse(VideoFrameCapturer.isImmediateAbortError(throwable = timeout))
+        assertTrue(VideoFrameCapturer.isIoPlaybackError(throwable = ioError))
+        assertFalse(VideoFrameCapturer.isIoPlaybackError(throwable = decoderError))
+        assertFalse(VideoFrameCapturer.isIoPlaybackError(throwable = timeout))
 
         assertTrue(
-            VideoFrameCapturer.formatExtractionError(throwable = timeout).contains("Timed out"),
+            VideoFrameCapturer.formatExtractionError(throwable = timeout).contains("Timeout"),
         )
         assertTrue(
             VideoFrameCapturer.formatExtractionError(throwable = decoderError)

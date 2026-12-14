@@ -865,7 +865,7 @@ class PlayerService : MediaSessionService() {
                         CustomCommands.FRAME_NAV_ENABLED_KEY,
                         false,
                     )
-                    videoFrameCapturer.setKeepWarm(keepWarm = enabled)
+                    videoFrameCapturer.setFrameCacheEnabled(enabled = enabled)
                     if (enabled) {
                         player.isScrubbingModeEnabled = false
                         player.setSeekParameters(SeekParameters.EXACT)
@@ -900,10 +900,21 @@ class PlayerService : MediaSessionService() {
                         CustomCommands.SCREENSHOT_PNG_COMPRESSION_KEY,
                         playerPreferences.screenshotPngCompression,
                     )
-                    val capture = captureCurrentFrame(
-                        player = player,
-                        pngCompressionLevel = pngCompression,
-                    )
+                    val capture = try {
+                        captureCurrentFrame(
+                            player = player,
+                            pngCompressionLevel = pngCompression,
+                        )
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        FrameCaptureResult(
+                            success = false,
+                            errorMessage = VideoFrameCapturer.formatExtractionError(
+                                throwable = error,
+                            ),
+                        )
+                    }
                     return@future SessionResult(
                         SessionResult.RESULT_SUCCESS,
                         Bundle().apply {
@@ -1189,7 +1200,7 @@ class PlayerService : MediaSessionService() {
         pendingStepFrameDeferred.getAndSet(null)?.cancel()
         stepBackwardHistoryPtsUs.clear()
         if (::videoFrameCapturer.isInitialized) {
-            videoFrameCapturer.clearWarmCache()
+            videoFrameCapturer.clearFrameCache()
         }
     }
 

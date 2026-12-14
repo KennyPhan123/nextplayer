@@ -214,7 +214,8 @@ internal fun MediaPlayerControls(
                                 } else {
                                     context.getString(
                                         R.string.screenshot_failed,
-                                        result.errorMessage.orEmpty(),
+                                        result.errorMessage?.takeIf { it.isNotBlank() }
+                                            ?: "Unknown error",
                                     )
                                 }
                                 Toast.makeText(

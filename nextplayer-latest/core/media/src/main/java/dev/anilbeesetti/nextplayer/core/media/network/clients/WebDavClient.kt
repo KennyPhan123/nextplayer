@@ -6,6 +6,8 @@ import dev.anilbeesetti.nextplayer.core.media.network.NetworkClient
 import dev.anilbeesetti.nextplayer.core.model.NetworkConnection
 import dev.anilbeesetti.nextplayer.core.model.NetworkFile
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -19,7 +21,21 @@ import okhttp3.Request
 class WebDavClient(private val connection: NetworkConnection) : NetworkClient {
 
     private var sardine: Sardine? = null
-    private val httpClient = OkHttpClient()
+    private val cachedFileSizes = ConcurrentHashMap<String, Long>()
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(
+            20,
+            TimeUnit.SECONDS,
+        )
+        .readTimeout(
+            30,
+            TimeUnit.SECONDS,
+        )
+        .writeTimeout(
+            20,
+            TimeUnit.SECONDS,
+        )
+        .build()
 
     override val rootPath: String = ""
 
@@ -52,11 +68,13 @@ class WebDavClient(private val connection: NetworkConnection) : NetworkClient {
                     isDirectory = true,
                 ),
             )
+            cachedFileSizes.clear()
             sardine = client
         }
     }
 
     override suspend fun disconnect() {
+        cachedFileSizes.clear()
         sardine = null
     }
 
@@ -84,7 +102,9 @@ class WebDavClient(private val connection: NetworkConnection) : NetworkClient {
     }
 
     override suspend fun fileSize(path: String): Long = withContext(Dispatchers.IO) {
-        runCatching {
+        cachedFileSizes[path]?.let { return@withContext it }
+
+        val fromPropfind = runCatching {
             val client = sardine ?: error(message = "Not connected")
             client.list(
                 buildUrl(path = path),
@@ -92,7 +112,39 @@ class WebDavClient(private val connection: NetworkConnection) : NetworkClient {
             ).firstOrNull { !it.isDirectory }?.contentLength
                 ?: -1L
         }.getOrDefault(defaultValue = -1L)
+
+        val resolved = if (fromPropfind >= 0L) {
+            fromPropfind
+        } else {
+            headContentLength(path = path)
+        }
+        if (resolved >= 0L) {
+            cachedFileSizes[path] = resolved
+        }
+        resolved
     }
+
+    private fun headContentLength(path: String): Long = runCatching {
+        val builder = Request.Builder()
+            .url(url = buildUrl(path = path))
+            .head()
+        if (!connection.isAnonymous) {
+            builder.header(
+                name = "Authorization",
+                Credentials.basic(
+                    connection.username,
+                    connection.password,
+                ),
+            )
+        }
+        httpClient.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                -1L
+            } else {
+                response.header("Content-Length")?.toLongOrNull() ?: -1L
+            }
+        }
+    }.getOrDefault(defaultValue = -1L)
 
     override suspend fun openStream(path: String, offset: Long): InputStream = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url = buildUrl(path = path))

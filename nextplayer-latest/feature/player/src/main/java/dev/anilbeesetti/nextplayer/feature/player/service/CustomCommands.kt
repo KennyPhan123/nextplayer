@@ -344,11 +344,18 @@ suspend fun MediaController.captureOriginalFrame(
         args,
     ).await()
     val extras = result.extras
+    val success = extras.getBoolean(
+        CustomCommands.CAPTURE_SUCCESS_KEY,
+        false,
+    )
+    val rawError = extras.getString(CustomCommands.CAPTURE_ERROR_MESSAGE_KEY)
+    val errorMessage = if (success) {
+        rawError
+    } else {
+        rawError?.takeIf { it.isNotBlank() } ?: "Session error (code=${result.resultCode})"
+    }
     return FrameCaptureResult(
-        success = extras.getBoolean(
-            CustomCommands.CAPTURE_SUCCESS_KEY,
-            false,
-        ),
+        success = success,
         fileName = extras.getString(CustomCommands.CAPTURE_FILE_NAME_KEY),
         width = extras.getInt(
             CustomCommands.FRAME_WIDTH_KEY,
@@ -359,7 +366,7 @@ suspend fun MediaController.captureOriginalFrame(
             0,
         ),
         formatLabel = extras.getString(CustomCommands.CAPTURE_FORMAT_LABEL_KEY),
-        errorMessage = extras.getString(CustomCommands.CAPTURE_ERROR_MESSAGE_KEY),
+        errorMessage = errorMessage,
     )
 }
 

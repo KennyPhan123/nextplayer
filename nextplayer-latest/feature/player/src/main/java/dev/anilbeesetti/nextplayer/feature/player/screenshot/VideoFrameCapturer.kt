@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.inspector.frame.FrameExtractor
+import com.google.common.util.concurrent.ListenableFuture
 import dev.anilbeesetti.nextplayer.core.common.Logger
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import java.io.BufferedOutputStream
@@ -26,7 +27,9 @@ import java.io.OutputStream
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,9 +39,10 @@ import kotlinx.coroutines.withContext
  * BT.2390 SDR tone-mapping when the source is HDR, and saves a lossless 8-bit RGB PNG with
  * configurable DEFLATE compression (0-9) into `Pictures/NextPlayer`.
  *
- * When Frame Navigation mode is active ([setKeepWarm]), the winning [FrameExtractor] is kept warm
- * between consecutive captures on the same video so Media3 reuses the parsed MKV/MP4 seek index
- * and decoder instead of re-opening the stream and decoding frame 0 on every shot.
+ * Each decode uses a fresh [FrameExtractor] that is closed immediately afterward to avoid Media3
+ * hardware-decoder flush/effects reuse bugs (`b/350498258`). While Frame Navigation is open
+ * ([setFrameCacheEnabled]), the last decoded [Bitmap] is kept in memory so repeated captures of
+ * the same frame (for example comparing PNG compression levels 0 vs 9) skip decoding completely.
  */
 @OptIn(UnstableApi::class)
 class VideoFrameCapturer(
@@ -46,33 +50,33 @@ class VideoFrameCapturer(
     private val dataSourceFactory: DataSource.Factory,
 ) {
     private val captureMutex = Mutex()
-    private val warmLock = Any()
+    private val cacheLock = Any()
 
     @Volatile
-    private var keepExtractorWarm: Boolean = false
-    private var warmHandle: WarmExtractorHandle? = null
+    private var frameCacheEnabled: Boolean = false
+    private var cachedFrame: CachedFrame? = null
 
-    fun setKeepWarm(keepWarm: Boolean) {
-        val toClose = synchronized(warmLock) {
-            keepExtractorWarm = keepWarm
-            if (!keepWarm) {
-                warmHandle.also { warmHandle = null }
+    fun setFrameCacheEnabled(enabled: Boolean) {
+        val toRecycle = synchronized(cacheLock) {
+            frameCacheEnabled = enabled
+            if (!enabled) {
+                cachedFrame.also { cachedFrame = null }
             } else {
                 null
             }
         }
-        toClose?.extractor?.close()
+        recycleSafely(bitmap = toRecycle?.bitmap)
     }
 
-    fun clearWarmCache() {
-        val toClose = synchronized(warmLock) {
-            warmHandle.also { warmHandle = null }
+    fun clearFrameCache() {
+        val toRecycle = synchronized(cacheLock) {
+            cachedFrame.also { cachedFrame = null }
         }
-        toClose?.extractor?.close()
+        recycleSafely(bitmap = toRecycle?.bitmap)
     }
 
     fun release() {
-        setKeepWarm(keepWarm = false)
+        setFrameCacheEnabled(enabled = false)
     }
 
     suspend fun captureAndSave(
@@ -86,41 +90,112 @@ class VideoFrameCapturer(
         sampleMimeType: String? = null,
         codecs: String? = null,
     ): FrameCaptureResult = withContext(Dispatchers.IO) {
+        try {
+            captureAndSaveInternal(
+                mediaItem = mediaItem,
+                positionMs = positionMs,
+                title = title,
+                isHdr = isHdr,
+                hdrStaticInfo = hdrStaticInfo,
+                pngCompressionLevel = pngCompressionLevel,
+                dv7Fallback = dv7Fallback,
+                sampleMimeType = sampleMimeType,
+                codecs = codecs,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            val detail = formatExtractionError(throwable = error)
+            Logger.logError(
+                tag = TAG,
+                message = "Unexpected screenshot capture error: $detail",
+            )
+            FrameCaptureResult(
+                success = false,
+                errorMessage = detail,
+            )
+        }
+    }
+
+    private suspend fun captureAndSaveInternal(
+        mediaItem: MediaItem,
+        positionMs: Long,
+        title: String,
+        isHdr: Boolean,
+        hdrStaticInfo: ByteArray?,
+        pngCompressionLevel: Int,
+        dv7Fallback: Boolean,
+        sampleMimeType: String?,
+        codecs: String?,
+    ): FrameCaptureResult {
         val clampedCompression = pngCompressionLevel.coerceIn(
             minimumValue = PlayerPreferences.MIN_SCREENSHOT_PNG_COMPRESSION,
             maximumValue = PlayerPreferences.MAX_SCREENSHOT_PNG_COMPRESSION,
         )
         val uri = mediaItem.localConfiguration?.uri
-            ?: return@withContext FrameCaptureResult(
+            ?: return FrameCaptureResult(
                 success = false,
                 errorMessage = "Missing video URI",
             )
+        val safePositionMs = positionMs.coerceAtLeast(minimumValue = 0L)
+        val uriString = uri.toString()
         val cleanMediaItem = MediaItem.Builder()
             .setUri(uri)
             .setMediaId(mediaItem.mediaId)
             .setMimeType(mediaItem.localConfiguration?.mimeType)
             .build()
 
-        val extractionOutcome = captureMutex.withLock {
-            extractWithFallback(
-                mediaItem = cleanMediaItem,
-                uriString = uri.toString(),
-                positionMs = positionMs.coerceAtLeast(minimumValue = 0L),
-                isHdr = isHdr,
-                dv7Fallback = dv7Fallback,
-                sampleMimeType = sampleMimeType,
-                codecs = codecs,
+        return captureMutex.withLock {
+            val extracted = getCachedFrame(
+                mediaId = mediaItem.mediaId,
+                uriString = uriString,
+                positionMs = safePositionMs,
+            ) ?: run {
+                val outcome = extractWithFallback(
+                    mediaItem = cleanMediaItem,
+                    positionMs = safePositionMs,
+                    isHdr = isHdr,
+                    dv7Fallback = dv7Fallback,
+                    sampleMimeType = sampleMimeType,
+                    codecs = codecs,
+                )
+                val fresh = outcome.extracted ?: return@withLock FrameCaptureResult(
+                    success = false,
+                    errorMessage = outcome.errorMessage ?: "Could not extract video frame",
+                )
+                val cached = storeCachedFrameIfEnabled(
+                    mediaId = mediaItem.mediaId,
+                    uriString = uriString,
+                    positionMs = safePositionMs,
+                    bitmap = fresh.bitmap,
+                    isHdrBuffer = fresh.isHdrBuffer,
+                )
+                ExtractedFrame(
+                    bitmap = fresh.bitmap,
+                    isHdrBuffer = fresh.isHdrBuffer,
+                    ownedByCache = cached,
+                )
+            }
+
+            encodeAndSave(
+                extracted = extracted,
+                positionMs = safePositionMs,
+                title = title,
+                hdrStaticInfo = hdrStaticInfo,
+                compressionLevel = clampedCompression,
             )
         }
+    }
 
-        val extracted = extractionOutcome.extracted
-            ?: return@withContext FrameCaptureResult(
-                success = false,
-                errorMessage = extractionOutcome.errorMessage ?: "Could not extract video frame",
-            )
-
+    private fun encodeAndSave(
+        extracted: ExtractedFrame,
+        positionMs: Long,
+        title: String,
+        hdrStaticInfo: ByteArray?,
+        compressionLevel: Int,
+    ): FrameCaptureResult {
         val extractedBitmap = extracted.bitmap
-        val ownedByWarmCache = extracted.ownedByWarmCache
+        val ownedByCache = extracted.ownedByCache
         val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(hdrStaticInfo = hdrStaticInfo)
         val sdrBitmap: Bitmap
         try {
@@ -132,24 +207,25 @@ class VideoFrameCapturer(
             } else {
                 extractedBitmap
             }
-        } catch (e: Exception) {
-            if (!ownedByWarmCache && !extractedBitmap.isRecycled) {
-                extractedBitmap.recycle()
+        } catch (error: Throwable) {
+            if (!ownedByCache) {
+                recycleSafely(bitmap = extractedBitmap)
             }
+            val detail = formatExtractionError(throwable = error)
             Logger.logError(
                 tag = TAG,
-                message = "HDR tone-mapping failed: ${e.message}",
+                message = "HDR tone-mapping failed: $detail",
             )
-            return@withContext FrameCaptureResult(
+            return FrameCaptureResult(
                 success = false,
-                errorMessage = e.message ?: "HDR tone-mapping failed",
+                errorMessage = "Tone-map: $detail",
             )
         }
-        if (!ownedByWarmCache && sdrBitmap !== extractedBitmap && !extractedBitmap.isRecycled) {
-            extractedBitmap.recycle()
+        if (!ownedByCache && sdrBitmap !== extractedBitmap) {
+            recycleSafely(bitmap = extractedBitmap)
         }
 
-        try {
+        return try {
             val fileName = buildScreenshotFileName(
                 title = title,
                 positionMs = positionMs,
@@ -165,18 +241,18 @@ class VideoFrameCapturer(
                 ).use { buffered ->
                     LosslessPngEncoder.encodeSdrBitmapToRgb8Png(
                         bitmap = sdrBitmap,
-                        compressionLevel = clampedCompression,
+                        compressionLevel = compressionLevel,
                         output = buffered,
                     )
                 }
             }
             if (!saved) {
-                return@withContext FrameCaptureResult(
+                return FrameCaptureResult(
                     success = false,
                     errorMessage = "Failed to save image to gallery",
                 )
             }
-            val label = "${sdrBitmap.width}x${sdrBitmap.height} · PNG (L$clampedCompression)"
+            val label = "${sdrBitmap.width}x${sdrBitmap.height} · PNG (L$compressionLevel)"
             FrameCaptureResult(
                 success = true,
                 fileName = fileName,
@@ -184,26 +260,26 @@ class VideoFrameCapturer(
                 height = sdrBitmap.height,
                 formatLabel = label,
             )
-        } catch (e: Exception) {
+        } catch (error: Throwable) {
+            val detail = formatExtractionError(throwable = error)
             Logger.logError(
                 tag = TAG,
-                message = "Screenshot save failed: ${e.message}",
+                message = "Screenshot save failed: $detail",
             )
             FrameCaptureResult(
                 success = false,
-                errorMessage = e.message ?: "Failed to save screenshot",
+                errorMessage = "Save: $detail",
             )
         } finally {
-            val canRecycleSdr = !ownedByWarmCache || sdrBitmap !== extractedBitmap
-            if (canRecycleSdr && !sdrBitmap.isRecycled) {
-                sdrBitmap.recycle()
+            val canRecycleSdr = !ownedByCache || sdrBitmap !== extractedBitmap
+            if (canRecycleSdr) {
+                recycleSafely(bitmap = sdrBitmap)
             }
         }
     }
 
-    private fun extractWithFallback(
+    private suspend fun extractWithFallback(
         mediaItem: MediaItem,
-        uriString: String,
         positionMs: Long,
         isHdr: Boolean,
         dv7Fallback: Boolean,
@@ -211,7 +287,7 @@ class VideoFrameCapturer(
         codecs: String?,
     ): ExtractionOutcome {
         val supportsHdrExtraction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-        val basePlan = buildExtractionPlan(
+        val attempts = buildExtractionPlan(
             isHdr = isHdr,
             dv7Fallback = dv7Fallback,
             sampleMimeType = sampleMimeType,
@@ -219,38 +295,16 @@ class VideoFrameCapturer(
             supportsHdrExtraction = supportsHdrExtraction,
         )
 
-        val cachedHandle = checkoutWarmHandle(
-            mediaId = mediaItem.mediaId,
-            uriString = uriString,
-        )
-        val reusableHandle = if (cachedHandle != null && cachedHandle.key.attempt in basePlan) {
-            cachedHandle
-        } else {
-            cachedHandle?.extractor?.close()
-            null
-        }
-        val attempts = if (reusableHandle != null) {
-            listOf(reusableHandle.key.attempt) +
-                basePlan.filterNot { it == reusableHandle.key.attempt }
-        } else {
-            basePlan
-        }
-
+        val attemptErrors = mutableListOf<String>()
         var lastError: Throwable? = null
         var timeoutsSeen = 0
+        var ioErrorsSeen = 0
 
-        for (attempt in attempts) {
-            val reusedExtractor = if (reusableHandle?.key?.attempt == attempt) {
-                reusableHandle.extractor
-            } else {
-                null
-            }
+        for ((index, attempt) in attempts.withIndex()) {
             val result = tryExtractFrame(
                 mediaItem = mediaItem,
-                uriString = uriString,
                 positionMs = positionMs,
                 attempt = attempt,
-                reusedExtractor = reusedExtractor,
             )
             if (result.extracted != null) {
                 return result
@@ -259,68 +313,78 @@ class VideoFrameCapturer(
             val error = result.error
             if (error != null) {
                 lastError = error
-                if (isImmediateAbortError(throwable = error)) {
+                val errText = formatExtractionError(throwable = error)
+                attemptErrors += "${attempt.shortLabel}: $errText"
+
+                val unwrapped = unwrapExecutionException(throwable = error)
+                if (unwrapped is InterruptedException) {
                     break
                 }
-                if (unwrapExecutionException(throwable = error) is TimeoutException) {
+                if (unwrapped is TimeoutException) {
                     timeoutsSeen++
                     if (timeoutsSeen >= MAX_TIMEOUT_RETRIES) {
                         break
                     }
                 }
+                if (isIoPlaybackError(throwable = error)) {
+                    ioErrorsSeen++
+                    if (ioErrorsSeen >= MAX_IO_RETRIES) {
+                        break
+                    }
+                    if (index < attempts.lastIndex) {
+                        delay(timeMillis = IO_RETRY_DELAY_MS)
+                    }
+                }
             }
         }
+
+        val combinedError = attemptErrors
+            .distinct()
+            .joinToString(separator = " | ")
+            .take(MAX_ERROR_MESSAGE_LENGTH)
+            .ifBlank { formatExtractionError(throwable = lastError) }
 
         return ExtractionOutcome(
             extracted = null,
             error = lastError,
-            errorMessage = formatExtractionError(throwable = lastError),
+            errorMessage = combinedError,
         )
     }
 
     private fun tryExtractFrame(
         mediaItem: MediaItem,
-        uriString: String,
         positionMs: Long,
         attempt: ExtractionAttempt,
-        reusedExtractor: FrameExtractor?,
     ): ExtractionOutcome {
-        val extractor = reusedExtractor ?: buildFrameExtractor(
-            mediaItem = mediaItem,
-            attempt = attempt,
-        )
-        val future = extractor.getFrame(positionMs)
+        var extractor: FrameExtractor? = null
+        var future: ListenableFuture<FrameExtractor.Frame>? = null
         return try {
-            val bitmap = future.get(
+            val built = buildFrameExtractor(
+                mediaItem = mediaItem,
+                attempt = attempt,
+            )
+            extractor = built
+            val activeFuture = built.getFrame(positionMs)
+            future = activeFuture
+            val bitmap = activeFuture.get(
                 EXTRACTION_TIMEOUT_SECONDS,
                 TimeUnit.SECONDS,
             ).bitmap
             if (bitmap.isRecycled) {
-                extractor.close()
                 throw IllegalStateException("Extracted bitmap was recycled")
             }
-            val key = WarmExtractorKey(
-                mediaId = mediaItem.mediaId,
-                uriString = uriString,
-                attempt = attempt,
-            )
-            val keptWarm = checkinOrCloseWarmHandle(
-                key = key,
-                extractor = extractor,
-            )
             ExtractionOutcome(
                 extracted = ExtractedFrame(
                     bitmap = bitmap,
                     isHdrBuffer = attempt.extractHdrFrames,
-                    ownedByWarmCache = keptWarm,
+                    ownedByCache = false,
                 ),
             )
         } catch (error: Throwable) {
-            future.cancel(true)
-            extractor.close()
+            future?.cancel(true)
             Logger.logError(
                 tag = TAG,
-                message = "Frame extraction attempt ($attempt) failed: " +
+                message = "Frame extraction attempt (${attempt.shortLabel}) failed: " +
                     formatExtractionError(throwable = error),
             )
             ExtractionOutcome(
@@ -328,6 +392,8 @@ class VideoFrameCapturer(
                 error = error,
                 errorMessage = formatExtractionError(throwable = error),
             )
+        } finally {
+            runCatching { extractor?.close() }
         }
     }
 
@@ -365,50 +431,63 @@ class VideoFrameCapturer(
         return builder.build()
     }
 
-    private fun checkoutWarmHandle(
+    private fun getCachedFrame(
         mediaId: String,
         uriString: String,
-    ): WarmExtractorHandle? {
-        var staleHandle: WarmExtractorHandle? = null
-        val matchingHandle = synchronized(warmLock) {
-            val current = warmHandle
-            warmHandle = null
-            if (current != null &&
-                current.key.mediaId == mediaId &&
-                current.key.uriString == uriString
-            ) {
-                current
-            } else {
-                staleHandle = current
-                null
-            }
+        positionMs: Long,
+    ): ExtractedFrame? = synchronized(cacheLock) {
+        val cached = cachedFrame ?: return@synchronized null
+        if (!frameCacheEnabled || cached.bitmap.isRecycled) {
+            cachedFrame = null
+            return@synchronized null
         }
-        staleHandle?.extractor?.close()
-        return matchingHandle
+        if (cached.mediaId == mediaId &&
+            cached.uriString == uriString &&
+            cached.positionMs == positionMs
+        ) {
+            ExtractedFrame(
+                bitmap = cached.bitmap,
+                isHdrBuffer = cached.isHdrBuffer,
+                ownedByCache = true,
+            )
+        } else {
+            null
+        }
     }
 
-    private fun checkinOrCloseWarmHandle(
-        key: WarmExtractorKey,
-        extractor: FrameExtractor,
+    private fun storeCachedFrameIfEnabled(
+        mediaId: String,
+        uriString: String,
+        positionMs: Long,
+        bitmap: Bitmap,
+        isHdrBuffer: Boolean,
     ): Boolean {
-        var replacedHandle: WarmExtractorHandle? = null
-        val keptWarm = synchronized(warmLock) {
-            if (keepExtractorWarm) {
-                replacedHandle = warmHandle
-                warmHandle = WarmExtractorHandle(
-                    key = key,
-                    extractor = extractor,
+        var evicted: CachedFrame? = null
+        val stored = synchronized(cacheLock) {
+            if (frameCacheEnabled && !bitmap.isRecycled) {
+                evicted = cachedFrame
+                cachedFrame = CachedFrame(
+                    mediaId = mediaId,
+                    uriString = uriString,
+                    positionMs = positionMs,
+                    isHdrBuffer = isHdrBuffer,
+                    bitmap = bitmap,
                 )
                 true
             } else {
                 false
             }
         }
-        replacedHandle?.extractor?.close()
-        if (!keptWarm) {
-            extractor.close()
+        if (evicted != null && evicted.bitmap !== bitmap) {
+            recycleSafely(bitmap = evicted.bitmap)
         }
-        return keptWarm
+        return stored
+    }
+
+    private fun recycleSafely(bitmap: Bitmap?) {
+        if (bitmap != null && !bitmap.isRecycled) {
+            runCatching { bitmap.recycle() }
+        }
     }
 
     private fun saveToPictures(
@@ -510,23 +589,28 @@ class VideoFrameCapturer(
         val extractHdrFrames: Boolean,
         val rewriteDolbyVisionToBaseLayer: Boolean,
         val preferSoftwareDecoder: Boolean,
-    )
+    ) {
+        val shortLabel: String
+            get() {
+                val dec = if (preferSoftwareDecoder) "SW" else "HW"
+                val hdr = if (extractHdrFrames) "HDR" else "SDR"
+                val dv = if (rewriteDolbyVisionToBaseLayer) "BL" else "NAT"
+                return "$dec-$hdr-$dv"
+            }
+    }
 
-    private data class WarmExtractorKey(
+    private class CachedFrame(
         val mediaId: String,
         val uriString: String,
-        val attempt: ExtractionAttempt,
-    )
-
-    private class WarmExtractorHandle(
-        val key: WarmExtractorKey,
-        val extractor: FrameExtractor,
+        val positionMs: Long,
+        val isHdrBuffer: Boolean,
+        val bitmap: Bitmap,
     )
 
     private class ExtractedFrame(
         val bitmap: Bitmap,
         val isHdrBuffer: Boolean,
-        val ownedByWarmCache: Boolean,
+        val ownedByCache: Boolean,
     )
 
     private class ExtractionOutcome(
@@ -540,7 +624,10 @@ class VideoFrameCapturer(
         private const val SCREENSHOT_FOLDER = "NextPlayer"
         private const val EXTRACTION_TIMEOUT_SECONDS = 30L
         private const val MAX_TIMEOUT_RETRIES = 2
-        private const val MAX_ERROR_MESSAGE_LENGTH = 160
+        private const val MAX_IO_RETRIES = 2
+        private const val IO_RETRY_DELAY_MS = 250L
+        private const val MAX_ERROR_MESSAGE_LENGTH = 260
+        private const val MAX_SINGLE_ERROR_LENGTH = 110
         private const val MAX_TITLE_LENGTH = 64
         private const val PLAYBACK_ERROR_IO_MIN = 2000
         private const val PLAYBACK_ERROR_IO_MAX = 2999
@@ -693,15 +780,10 @@ class VideoFrameCapturer(
             return current
         }
 
-        internal fun isImmediateAbortError(throwable: Throwable): Boolean {
+        internal fun isIoPlaybackError(throwable: Throwable): Boolean {
             val unwrapped = unwrapExecutionException(throwable = throwable)
-            if (unwrapped is InterruptedException) {
-                return true
-            }
-            if (unwrapped is PlaybackException) {
-                return unwrapped.errorCode in PLAYBACK_ERROR_IO_MIN..PLAYBACK_ERROR_IO_MAX
-            }
-            return false
+            return unwrapped is PlaybackException &&
+                unwrapped.errorCode in PLAYBACK_ERROR_IO_MIN..PLAYBACK_ERROR_IO_MAX
         }
 
         internal fun formatExtractionError(throwable: Throwable?): String {
@@ -709,10 +791,12 @@ class VideoFrameCapturer(
             val unwrapped = unwrapExecutionException(throwable = throwable)
             val message = when (unwrapped) {
                 is TimeoutException ->
-                    "Timed out extracting frame (${EXTRACTION_TIMEOUT_SECONDS}s)"
+                    "Timeout (${EXTRACTION_TIMEOUT_SECONDS}s)"
 
                 is PlaybackException -> {
-                    val detail = unwrapped.cause?.message?.takeIf { it.isNotBlank() }
+                    val rootCause = unwrapped.cause?.cause ?: unwrapped.cause
+                    val detail = rootCause?.message?.takeIf { it.isNotBlank() }
+                        ?: unwrapped.cause?.message?.takeIf { it.isNotBlank() }
                         ?: unwrapped.message?.takeIf { it.isNotBlank() }
                     if (detail != null) {
                         "${unwrapped.errorCodeName}: $detail"
@@ -722,9 +806,9 @@ class VideoFrameCapturer(
                 }
 
                 else -> unwrapped.message?.takeIf { it.isNotBlank() }
-                    ?: unwrapped.javaClass.simpleName
+                    ?: unwrapped.javaClass.simpleName.ifBlank { "Error" }
             }
-            return message.take(MAX_ERROR_MESSAGE_LENGTH)
+            return message.take(MAX_SINGLE_ERROR_LENGTH)
         }
 
         internal fun buildScreenshotFileName(

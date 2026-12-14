@@ -1,5 +1,7 @@
 package dev.anilbeesetti.nextplayer.feature.player.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -35,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +92,7 @@ fun BoxScope.FrameNavigationView(
     var isCapturing by remember { mutableStateOf(value = false) }
     var isScrubbing by remember { mutableStateOf(value = false) }
     var sliderFraction by remember { mutableFloatStateOf(value = 0f) }
+    var lastCaptureError by remember { mutableStateOf<String?>(value = null) }
 
     DisposableEffect(
         key1 = show,
@@ -110,6 +114,7 @@ fun BoxScope.FrameNavigationView(
         }
         onDispose {
             if (show) {
+                lastCaptureError = null
                 scope.launch {
                     controller?.setFrameNavMode(enabled = false)
                 }
@@ -213,6 +218,52 @@ fun BoxScope.FrameNavigationView(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.close_frame_navigation),
                         )
+                    }
+                }
+
+                lastCaptureError?.let { errorText ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = 10.dp,
+                                    vertical = 6.dp,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = errorText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(weight = 1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(
+                                        ClipboardManager::class.java,
+                                    )
+                                    clipboard?.setPrimaryClip(
+                                        ClipData.newPlainText(
+                                            "NextPlayer screenshot error",
+                                            errorText,
+                                        ),
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Error copied",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            ) {
+                                Text(text = "Copy")
+                            }
+                        }
                     }
                 }
 
@@ -398,6 +449,7 @@ fun BoxScope.FrameNavigationView(
                                     ?: return@FilledIconButton
                                 scope.launch {
                                     isCapturing = true
+                                    lastCaptureError = null
                                     try {
                                         val result = controller.captureOriginalFrame(
                                             pngCompressionLevel = pngCompressionLevel,
@@ -408,9 +460,13 @@ fun BoxScope.FrameNavigationView(
                                                 result.formatLabel ?: result.fileName.orEmpty(),
                                             )
                                         } else {
+                                            val detail = result.errorMessage
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: "Unknown error"
+                                            lastCaptureError = detail
                                             context.getString(
                                                 R.string.screenshot_failed,
-                                                result.errorMessage.orEmpty(),
+                                                detail,
                                             )
                                         }
                                         Toast.makeText(
