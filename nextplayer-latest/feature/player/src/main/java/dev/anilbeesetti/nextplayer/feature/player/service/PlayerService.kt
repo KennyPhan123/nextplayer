@@ -1308,7 +1308,9 @@ class PlayerService : MediaSessionService() {
             ?: (player.currentPosition.coerceAtLeast(minimumValue = 0L) * 1_000L)
         val positionMs = (ptsUs / 1_000L).coerceAtLeast(minimumValue = 0L)
         val videoFmt = currentVideoFormat ?: player.videoFormat
-        val isHdr = ColorInfo.isTransferHdr(videoFmt?.colorInfo)
+        val colorInfo = videoFmt?.colorInfo
+        val isHdr = ColorInfo.isTransferHdr(colorInfo)
+        val sourceColorTransfer = colorInfo?.colorTransfer ?: Format.NO_VALUE
         val title = mediaItem.mediaMetadata.title?.toString().orEmpty().ifBlank {
             getFilenameFromUri(uri = mediaItem.localConfiguration?.uri ?: Uri.EMPTY)
         }
@@ -1317,6 +1319,8 @@ class PlayerService : MediaSessionService() {
             positionMs = positionMs,
             title = title,
             isHdr = isHdr,
+            sourceColorTransfer = sourceColorTransfer,
+            hdrStaticInfo = colorInfo?.hdrStaticInfo,
             requestedFormat = format,
             dv7Fallback = playerPreferences.dv7Fallback,
         )

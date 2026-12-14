@@ -3,6 +3,7 @@ package dev.anilbeesetti.nextplayer.feature.player.screenshot
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.os.Build
+import androidx.media3.common.C
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -50,12 +51,22 @@ object LosslessPngEncoder {
         }
     }
 
-    fun encodeHdrBitmapToPng16(bitmap: Bitmap, output: OutputStream): Boolean {
+    fun encodeHdrBitmapToPng16(
+        bitmap: Bitmap,
+        sourceColorTransfer: Int = C.COLOR_TRANSFER_ST2084,
+        output: OutputStream,
+    ): Boolean {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= 0 || height <= 0) return false
 
-        val cicp = resolveCicp(bitmap = bitmap)
+        val isHlgBitmap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            bitmap.colorSpace == ColorSpace.get(ColorSpace.Named.BT2020_HLG)
+        val convertHlgToPq = isHlgBitmap && sourceColorTransfer != C.COLOR_TRANSFER_HLG
+        val cicp = when {
+            convertHlgToPq -> CicpColorInfo.BT2020_PQ
+            else -> resolveCicp(bitmap = bitmap)
+        }
         return when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 bitmap.config == Bitmap.Config.RGBA_1010102 -> {
@@ -73,6 +84,7 @@ object LosslessPngEncoder {
                     height = height,
                     pixels = pixels,
                     cicp = cicp,
+                    convertHlgToPq = convertHlgToPq,
                     output = output,
                 )
                 true
@@ -94,6 +106,7 @@ object LosslessPngEncoder {
                     height = height,
                     halfChannels = channels,
                     cicp = cicp,
+                    convertHlgToPq = convertHlgToPq,
                     output = output,
                 )
                 true
@@ -112,9 +125,11 @@ object LosslessPngEncoder {
         height: Int,
         pixels: IntArray,
         cicp: CicpColorInfo?,
+        convertHlgToPq: Boolean = false,
         output: OutputStream,
     ) {
         require(pixels.size >= width * height) { "Pixel buffer too small for ${width}x$height" }
+        val pqLut = HdrColorPipeline.hlg10BitToPq16BitLut
         encodeRgb16Rows(
             width = width,
             height = height,
@@ -125,9 +140,12 @@ object LosslessPngEncoder {
             var outIdx = 0
             for (x in 0 until width) {
                 val packed = pixels[rowOffset + x]
-                val r16 = scale10BitTo16Bit(packed and 0x3FF)
-                val g16 = scale10BitTo16Bit((packed ushr 10) and 0x3FF)
-                val b16 = scale10BitTo16Bit((packed ushr 20) and 0x3FF)
+                val r10 = packed and 0x3FF
+                val g10 = (packed ushr 10) and 0x3FF
+                val b10 = (packed ushr 20) and 0x3FF
+                val r16 = if (convertHlgToPq) pqLut[r10] else scale10BitTo16Bit(r10)
+                val g16 = if (convertHlgToPq) pqLut[g10] else scale10BitTo16Bit(g10)
+                val b16 = if (convertHlgToPq) pqLut[b10] else scale10BitTo16Bit(b10)
                 rowRaw[outIdx++] = (r16 ushr 8).toByte()
                 rowRaw[outIdx++] = (r16 and 0xFF).toByte()
                 rowRaw[outIdx++] = (g16 ushr 8).toByte()
@@ -143,6 +161,7 @@ object LosslessPngEncoder {
         height: Int,
         halfChannels: ShortArray,
         cicp: CicpColorInfo?,
+        convertHlgToPq: Boolean = false,
         output: OutputStream,
     ) {
         require(halfChannels.size >= width * height * 4) {
@@ -157,10 +176,37 @@ object LosslessPngEncoder {
             var inIdx = y * width * 4
             var outIdx = 0
             for (x in 0 until width) {
-                val r16 = unitFloatTo16Bit(halfFloatToUnitFloat(halfChannels[inIdx]))
-                val g16 = unitFloatTo16Bit(halfFloatToUnitFloat(halfChannels[inIdx + 1]))
-                val b16 = unitFloatTo16Bit(halfFloatToUnitFloat(halfChannels[inIdx + 2]))
+                val rUnit = halfFloatToUnitFloat(halfChannels[inIdx])
+                val gUnit = halfFloatToUnitFloat(halfChannels[inIdx + 1])
+                val bUnit = halfFloatToUnitFloat(halfChannels[inIdx + 2])
                 inIdx += 4
+                val r16 = unitFloatTo16Bit(
+                    unit = if (convertHlgToPq) {
+                        HdrColorPipeline.pqOetfFromNits(
+                            nits = HdrColorPipeline.hlgEotfToNits(hlg = rUnit),
+                        )
+                    } else {
+                        rUnit
+                    },
+                )
+                val g16 = unitFloatTo16Bit(
+                    unit = if (convertHlgToPq) {
+                        HdrColorPipeline.pqOetfFromNits(
+                            nits = HdrColorPipeline.hlgEotfToNits(hlg = gUnit),
+                        )
+                    } else {
+                        gUnit
+                    },
+                )
+                val b16 = unitFloatTo16Bit(
+                    unit = if (convertHlgToPq) {
+                        HdrColorPipeline.pqOetfFromNits(
+                            nits = HdrColorPipeline.hlgEotfToNits(hlg = bUnit),
+                        )
+                    } else {
+                        bUnit
+                    },
+                )
                 rowRaw[outIdx++] = (r16 ushr 8).toByte()
                 rowRaw[outIdx++] = (r16 and 0xFF).toByte()
                 rowRaw[outIdx++] = (g16 ushr 8).toByte()

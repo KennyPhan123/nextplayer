@@ -240,6 +240,57 @@ class LosslessPngEncoderTest {
         )
     }
 
+    @Test
+    fun `encodeRgb16FromRgba1010102 with convertHlgToPq outputs exact PQ 16-bit PNG`() {
+        // HLG 0.5 -> 83.33 nits -> PQ ~0.489 (~32046); HLG 1.0 -> 1000 nits -> PQ ~0.752 (~49270)
+        val hlgMid = 512
+        val hlgMax = 1023
+        val pixels = intArrayOf(
+            (3 shl 30) or (hlgMax shl 20) or (hlgMid shl 10) or 0,
+        )
+
+        val out = ByteArrayOutputStream()
+        LosslessPngEncoder.encodeRgb16FromRgba1010102(
+            width = 1,
+            height = 1,
+            pixels = pixels,
+            cicp = LosslessPngEncoder.CicpColorInfo.BT2020_PQ,
+            convertHlgToPq = true,
+            output = out,
+        )
+
+        val parsed = parseAndVerifyPng(png = out.toByteArray())
+        assertArrayEquals(
+            byteArrayOf(
+                9,
+                16,
+                0,
+                1,
+            ),
+            parsed.cicpBytes,
+        )
+        val rawRgb16 = decodeSubFilteredRgb16(
+            idat = parsed.idatData,
+            width = 1,
+            height = 1,
+        )
+        val r = ((rawRgb16[0].toInt() and 0xFF) shl 8) or (rawRgb16[1].toInt() and 0xFF)
+        val g = ((rawRgb16[2].toInt() and 0xFF) shl 8) or (rawRgb16[3].toInt() and 0xFF)
+        val b = ((rawRgb16[4].toInt() and 0xFF) shl 8) or (rawRgb16[5].toInt() and 0xFF)
+        assertEquals(
+            0,
+            r,
+        )
+        assertEquals(
+            HdrColorPipeline.hlg10BitToPq16BitLut[hlgMid],
+            g,
+        )
+        assertEquals(
+            HdrColorPipeline.hlg10BitToPq16BitLut[hlgMax],
+            b,
+        )
+    }
+
     private data class ParsedPng(
         val width: Int,
         val height: Int,
