@@ -558,4 +558,17 @@
         <item quantity="one">%1$d day</item>
         <item quantity="other">%1$d days</item>
     </plurals>
+    <string name="frame_navigation">Frame navigation</string>
+    <string name="previous_frame">Previous frame</string>
+    <string name="next_frame">Next frame</string>
+    <string name="capture_screenshot">Capture screenshot</string>
+    <string name="capturing_screenshot">Capturing original frame…</string>
+    <string name="screenshot_saved">Saved: %1$s</string>
+    <string name="screenshot_failed">Failed to capture screenshot: %1$s</string>
+    <string name="screenshot_format_hdr_png">HDR PNG 16-bit</string>
+    <string name="screenshot_format_ultra_hdr">Ultra HDR</string>
+    <string name="screenshot_format_sdr_png">SDR PNG</string>
+    <string name="frame_counter_with_total">Frame %1$d / %2$d</string>
+    <string name="frame_counter">Frame %1$d</string>
+    <string name="close_frame_navigation">Close frame navigation</string>
 </resources>

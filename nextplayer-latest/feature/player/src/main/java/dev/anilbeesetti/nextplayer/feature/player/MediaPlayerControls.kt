@@ -1,5 +1,6 @@
 package dev.anilbeesetti.nextplayer.feature.player
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -17,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,10 +31,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
 import androidx.media3.ui.compose.state.rememberProgressStateWithTickInterval
 import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
+import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.components.requestFocusUntilLanded
 import dev.anilbeesetti.nextplayer.core.ui.components.thenIf
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
+import dev.anilbeesetti.nextplayer.feature.player.service.captureOriginalFrame
 import dev.anilbeesetti.nextplayer.feature.player.state.ControlsVisibilityState
 import dev.anilbeesetti.nextplayer.feature.player.state.SeekGestureState
 import dev.anilbeesetti.nextplayer.feature.player.state.TapGestureState
@@ -46,6 +52,7 @@ import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayShowView
 import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayView
 import dev.anilbeesetti.nextplayer.feature.player.ui.PlayerGestureIndicators
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.launch
 
 /** Controls and overlays shared by live playback and the previewable content. */
 @OptIn(UnstableApi::class)
@@ -76,6 +83,11 @@ internal fun MediaPlayerControls(
         seekIncrementMs = playerPreferences.seekIncrement.seconds.inWholeMilliseconds,
     )
     var overlayView by remember { mutableStateOf<OverlayView?>(value = null) }
+    var selectedScreenshotFormat by remember {
+        mutableStateOf(value = ScreenshotFormat.LOSSLESS_HDR_PNG)
+    }
+    var isQuickCapturing by remember { mutableStateOf(value = false) }
+    val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(metadataState.mediaId) {
         if (overlayView == OverlayView.CHAPTERS) overlayView = null
     }
@@ -182,6 +194,42 @@ internal fun MediaPlayerControls(
                     onPlayInBackgroundClick = { onAction(PlayerAction.PlayInBackground) },
                     onToggleTimeDisplay = { onAction(PlayerAction.ToggleTimeDisplay) },
                     onPictureInPictureClick = onPictureInPictureClick,
+                    onQuickScreenshotClick = {
+                        val controller = player as? MediaController ?: return@PlayerControls
+                        if (isQuickCapturing) return@PlayerControls
+                        controlsVisibilityState.hideControls()
+                        coroutineScope.launch {
+                            isQuickCapturing = true
+                            Toast.makeText(
+                                context,
+                                R.string.capturing_screenshot,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            try {
+                                val result = controller.captureOriginalFrame(
+                                    format = selectedScreenshotFormat,
+                                )
+                                val message = if (result.success) {
+                                    context.getString(
+                                        R.string.screenshot_saved,
+                                        result.formatLabel ?: result.fileName.orEmpty(),
+                                    )
+                                } else {
+                                    context.getString(
+                                        R.string.screenshot_failed,
+                                        result.errorMessage.orEmpty(),
+                                    )
+                                }
+                                Toast.makeText(
+                                    context,
+                                    message,
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } finally {
+                                isQuickCapturing = false
+                            }
+                        }
+                    },
                     middleControlsModifier = Modifier.thenIf(condition = isTv) {
                         focusRequester(focusRequester = middleControlsFocusRequester)
                             .onFocusChanged { isMiddleControlsFocused = it.hasFocus }
@@ -209,6 +257,7 @@ internal fun MediaPlayerControls(
                 enableVolumeBoost = playerPreferences.enableVolumeBoost,
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
                 subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
+                selectedScreenshotFormat = selectedScreenshotFormat,
                 onDismiss = { overlayView = null },
                 onVideoDecoderModeSelected = {
                     onAction(PlayerAction.SetVideoDecoderMode(mode = it))
@@ -238,6 +287,7 @@ internal fun MediaPlayerControls(
                 onSubtitlePinToVideoChanged = {
                     onAction(PlayerAction.SetSubtitlePinToVideo(enabled = it))
                 },
+                onScreenshotFormatChanged = { selectedScreenshotFormat = it },
             )
         }
     }

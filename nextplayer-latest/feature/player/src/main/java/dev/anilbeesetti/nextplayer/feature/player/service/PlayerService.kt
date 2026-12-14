@@ -14,6 +14,8 @@ import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -29,6 +31,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -37,6 +40,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.session.CommandButton
 import androidx.media3.session.CommandButton.ICON_UNDEFINED
@@ -90,6 +94,11 @@ import dev.anilbeesetti.nextplayer.feature.player.extensions.videoZoomX
 import dev.anilbeesetti.nextplayer.feature.player.extensions.videoZoomY
 import dev.anilbeesetti.nextplayer.feature.player.extensions.withExternalAudio
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameCaptureResult
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameStepperMath
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.VideoFrameCapturer
 import dev.anilbeesetti.nextplayer.feature.player.utils.isExplicitPlaylistItem
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
@@ -99,7 +108,9 @@ import io.github.anilbeesetti.nextlib.media3ext.renderer.subtitleSpeed
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -112,6 +123,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.android.ext.android.inject
 
 @OptIn(UnstableApi::class)
@@ -150,6 +162,37 @@ class PlayerService : MediaSessionService() {
     private lateinit var decoderManager: DecoderManager
     private lateinit var trackSelector: DefaultTrackSelector
     private val decoderRecoveryManager = DecoderRecoveryManager()
+    private lateinit var videoFrameCapturer: VideoFrameCapturer
+
+    @Volatile
+    private var lastRenderedFramePtsUs: Long = C.TIME_UNSET
+
+    @Volatile
+    private var measuredFrameDurationUs: Long = 0L
+
+    @Volatile
+    private var currentVideoFormat: Format? = null
+
+    private val pendingStepFrameDeferred = AtomicReference<CompletableDeferred<Long>?>(null)
+    private val stepBackwardHistoryPtsUs = ArrayDeque<Long>()
+
+    private val videoFrameMetadataListener = VideoFrameMetadataListener {
+            presentationTimeUs,
+            _,
+            format,
+            _,
+        ->
+        val previousPts = lastRenderedFramePtsUs
+        lastRenderedFramePtsUs = presentationTimeUs
+        currentVideoFormat = format
+        if (previousPts != C.TIME_UNSET) {
+            val deltaUs = presentationTimeUs - previousPts
+            if (deltaUs in 4_000L..100_000L) {
+                measuredFrameDurationUs = deltaUs
+            }
+        }
+        pendingStepFrameDeferred.getAndSet(null)?.complete(presentationTimeUs)
+    }
 
     private val decoderAnalyticsListener = object : AnalyticsListener {
         override fun onEvents(player: Player, events: AnalyticsListener.Events) {
@@ -237,6 +280,7 @@ class PlayerService : MediaSessionService() {
                 reason,
             )
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
+            resetFrameTracking()
             restoreDecoderChoices(mediaItem = mediaItem)
             isMediaItemReady = false
             loadArtworkForCurrentMediaItem()
@@ -805,6 +849,90 @@ class PlayerService : MediaSessionService() {
                     savePositionAndStopSession()
                     return@future SessionResult(SessionResult.RESULT_SUCCESS)
                 }
+
+                CustomCommands.GET_FRAME_INFO -> {
+                    val player = mediaSession?.player as? ExoPlayer
+                        ?: return@future SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE)
+                    return@future SessionResult(
+                        SessionResult.RESULT_SUCCESS,
+                        buildFrameInfo(player = player).toBundle(),
+                    )
+                }
+
+                CustomCommands.SET_FRAME_NAV_MODE -> {
+                    val player = mediaSession?.player as? ExoPlayer
+                        ?: return@future SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE)
+                    val enabled = args.getBoolean(
+                        CustomCommands.FRAME_NAV_ENABLED_KEY,
+                        false,
+                    )
+                    if (enabled) {
+                        player.isScrubbingModeEnabled = false
+                        player.setSeekParameters(SeekParameters.EXACT)
+                    } else {
+                        player.setSeekParameters(SeekParameters.DEFAULT)
+                        stepBackwardHistoryPtsUs.clear()
+                    }
+                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                }
+
+                CustomCommands.STEP_FRAME -> {
+                    val player = mediaSession?.player as? ExoPlayer
+                        ?: return@future SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE)
+                    val direction = args.getInt(
+                        CustomCommands.FRAME_STEP_DIRECTION_KEY,
+                        1,
+                    )
+                    val info = stepFrame(
+                        player = player,
+                        direction = direction,
+                    )
+                    return@future SessionResult(
+                        SessionResult.RESULT_SUCCESS,
+                        info.toBundle(),
+                    )
+                }
+
+                CustomCommands.CAPTURE_FRAME -> {
+                    val player = mediaSession?.player as? ExoPlayer
+                        ?: return@future SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE)
+                    val format = ScreenshotFormat.fromNameOrDefault(
+                        name = args.getString(CustomCommands.SCREENSHOT_FORMAT_KEY),
+                    )
+                    val capture = captureCurrentFrame(
+                        player = player,
+                        format = format,
+                    )
+                    return@future SessionResult(
+                        SessionResult.RESULT_SUCCESS,
+                        Bundle().apply {
+                            putBoolean(
+                                CustomCommands.CAPTURE_SUCCESS_KEY,
+                                capture.success,
+                            )
+                            putString(
+                                CustomCommands.CAPTURE_FILE_NAME_KEY,
+                                capture.fileName,
+                            )
+                            putInt(
+                                CustomCommands.FRAME_WIDTH_KEY,
+                                capture.width,
+                            )
+                            putInt(
+                                CustomCommands.FRAME_HEIGHT_KEY,
+                                capture.height,
+                            )
+                            putString(
+                                CustomCommands.CAPTURE_FORMAT_LABEL_KEY,
+                                capture.formatLabel,
+                            )
+                            putString(
+                                CustomCommands.CAPTURE_ERROR_MESSAGE_KEY,
+                                capture.errorMessage,
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -833,6 +961,10 @@ class PlayerService : MediaSessionService() {
         }
 
         decoderManager = DecoderManager()
+        videoFrameCapturer = VideoFrameCapturer(
+            context = applicationContext,
+            dataSourceFactory = dataSourceFactory,
+        )
         dataSourceFactory.onHttpFilenameResolved = { uriString, resolvedTitle ->
             applyResolvedRemoteTitle(
                 uriString = uriString,
@@ -963,6 +1095,7 @@ class PlayerService : MediaSessionService() {
 
         decoderManager.attach(player = player)
         player.addAnalyticsListener(decoderAnalyticsListener)
+        player.setVideoFrameMetadataListener(videoFrameMetadataListener)
 
         try {
             mediaSession = MediaSession.Builder(
@@ -1024,6 +1157,7 @@ class PlayerService : MediaSessionService() {
         super.onDestroy()
         artworkLoadJob?.cancel()
         resolveTitleJob?.cancel()
+        resetFrameTracking()
         dataSourceFactory.onHttpFilenameResolved = null
         audioOutputRouteDetector?.stop()
         audioOutputRouteDetector = null
@@ -1031,6 +1165,7 @@ class PlayerService : MediaSessionService() {
             player.clearMediaItems()
             player.stop()
             player.removeListener(playbackStateListener)
+            (player as? ExoPlayer)?.clearVideoFrameMetadataListener(videoFrameMetadataListener)
             decoderManager.detach()
             player.release()
             release()
@@ -1041,6 +1176,150 @@ class PlayerService : MediaSessionService() {
         // lifetime of the process after playback ends.
         runBlocking { dataSourceFactory.release() }
         serviceScope.cancel()
+    }
+
+    private fun resetFrameTracking() {
+        lastRenderedFramePtsUs = C.TIME_UNSET
+        measuredFrameDurationUs = 0L
+        currentVideoFormat = null
+        pendingStepFrameDeferred.getAndSet(null)?.cancel()
+        stepBackwardHistoryPtsUs.clear()
+    }
+
+    private fun buildFrameInfo(player: ExoPlayer): FrameInfo {
+        val format = currentVideoFormat ?: player.videoFormat
+        val positionUs = lastRenderedFramePtsUs.takeIf { it != C.TIME_UNSET }
+            ?: (player.currentPosition.coerceAtLeast(minimumValue = 0L) * 1_000L)
+        val durationMs = player.duration.validDurationOrNull() ?: 0L
+        val fps = format?.frameRate?.takeIf { it > 1f && it.isFinite() }
+            ?: measuredFrameDurationUs
+                .takeIf { it in 4_000L..200_000L }
+                ?.let { 1_000_000f / it.toFloat() }
+            ?: 0f
+        val width = format?.width?.takeIf { it > 0 } ?: player.videoSize.width
+        val height = format?.height?.takeIf { it > 0 } ?: player.videoSize.height
+        val isHdr = ColorInfo.isTransferHdr(format?.colorInfo)
+        return FrameInfo(
+            positionUs = positionUs,
+            durationMs = durationMs,
+            frameRate = fps,
+            width = width,
+            height = height,
+            isHdr = isHdr,
+        )
+    }
+
+    private suspend fun stepFrame(player: ExoPlayer, direction: Int): FrameInfo {
+        if (player.isPlaying) {
+            player.pause()
+        }
+        player.isScrubbingModeEnabled = false
+        player.setSeekParameters(SeekParameters.EXACT)
+
+        val currentPtsUs = lastRenderedFramePtsUs.takeIf { it != C.TIME_UNSET }
+            ?: (player.currentPosition.coerceAtLeast(minimumValue = 0L) * 1_000L)
+        val format = currentVideoFormat ?: player.videoFormat
+        val fps = format?.frameRate ?: 0f
+        val frameDurUs = FrameStepperMath.frameDurationUs(
+            frameRate = fps,
+            measuredFrameDurationUs = measuredFrameDurationUs,
+        )
+        val durationMs = player.duration.validDurationOrNull() ?: 0L
+
+        if (direction >= 0) {
+            if (stepBackwardHistoryPtsUs.lastOrNull() != currentPtsUs) {
+                if (stepBackwardHistoryPtsUs.size >= MAX_FRAME_STEP_HISTORY) {
+                    stepBackwardHistoryPtsUs.removeFirst()
+                }
+                stepBackwardHistoryPtsUs.addLast(currentPtsUs)
+            }
+            val targetMs = FrameStepperMath.computeStepForwardTargetMs(
+                currentPtsUs = currentPtsUs,
+                durationMs = durationMs,
+            )
+            val renderedPts = seekAndAwaitRenderedFrame(
+                player = player,
+                targetMs = targetMs,
+            )
+            if (renderedPts != null && renderedPts <= currentPtsUs) {
+                val retryMs = (targetMs + (frameDurUs / 1_000L).coerceAtLeast(16L))
+                    .let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+                seekAndAwaitRenderedFrame(
+                    player = player,
+                    targetMs = retryMs,
+                )
+            }
+        } else {
+            val rememberedPrevPts = stepBackwardHistoryPtsUs
+                .lastOrNull()
+                ?.takeIf { it < currentPtsUs }
+                ?.also { stepBackwardHistoryPtsUs.removeLast() }
+
+            val targetMs = if (rememberedPrevPts != null) {
+                (rememberedPrevPts / 1_000L).coerceAtLeast(minimumValue = 0L)
+            } else {
+                FrameStepperMath.computeStepBackwardTargetMs(
+                    currentPtsUs = currentPtsUs,
+                    frameDurationUs = frameDurUs,
+                )
+            }
+            val renderedPts = seekAndAwaitRenderedFrame(
+                player = player,
+                targetMs = targetMs,
+            )
+            if (renderedPts != null && renderedPts >= currentPtsUs && currentPtsUs > 0L) {
+                val retryMs = FrameStepperMath.computeStepBackwardTargetMs(
+                    currentPtsUs = currentPtsUs,
+                    frameDurationUs = frameDurUs,
+                    extraStepsBack = 1,
+                )
+                seekAndAwaitRenderedFrame(
+                    player = player,
+                    targetMs = retryMs,
+                )
+            }
+        }
+        return buildFrameInfo(player = player)
+    }
+
+    private suspend fun seekAndAwaitRenderedFrame(player: ExoPlayer, targetMs: Long): Long? {
+        val deferred = CompletableDeferred<Long>()
+        pendingStepFrameDeferred.getAndSet(deferred)?.cancel()
+        player.seekTo(targetMs.coerceAtLeast(minimumValue = 0L))
+        return withTimeoutOrNull(timeMillis = FRAME_STEP_TIMEOUT_MS) {
+            deferred.await()
+        }.also {
+            pendingStepFrameDeferred.compareAndSet(
+                deferred,
+                null,
+            )
+        }
+    }
+
+    private suspend fun captureCurrentFrame(
+        player: ExoPlayer,
+        format: ScreenshotFormat,
+    ): FrameCaptureResult {
+        val mediaItem = player.currentMediaItem ?: return FrameCaptureResult(
+            success = false,
+            errorMessage = "No active video",
+        )
+        val ptsUs = lastRenderedFramePtsUs.takeIf { it != C.TIME_UNSET }
+            ?: (player.currentPosition.coerceAtLeast(minimumValue = 0L) * 1_000L)
+        val positionMs = (ptsUs / 1_000L).coerceAtLeast(minimumValue = 0L)
+        val videoFmt = currentVideoFormat ?: player.videoFormat
+        val isHdr = ColorInfo.isTransferHdr(videoFmt?.colorInfo)
+        val title = mediaItem.mediaMetadata.title?.toString().orEmpty().ifBlank {
+            getFilenameFromUri(uri = mediaItem.localConfiguration?.uri ?: Uri.EMPTY)
+        }
+        return videoFrameCapturer.captureAndSave(
+            mediaItem = mediaItem,
+            positionMs = positionMs,
+            title = title,
+            isHdr = isHdr,
+            requestedFormat = format,
+            dv7Fallback = playerPreferences.dv7Fallback,
+        )
     }
 
     private fun Long.validDurationOrNull(): Long? = takeIf { it != C.TIME_UNSET && it >= 0 }
@@ -1455,6 +1734,8 @@ private val DecoderTrackType.mediaTrackType: Int
     }
 
 private const val DECODER_LOG_TAG = "Decoder"
+private const val FRAME_STEP_TIMEOUT_MS = 2_500L
+private const val MAX_FRAME_STEP_HISTORY = 60
 
 @get:UnstableApi
 @set:UnstableApi

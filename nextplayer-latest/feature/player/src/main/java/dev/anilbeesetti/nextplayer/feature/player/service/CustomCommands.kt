@@ -9,6 +9,9 @@ import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryStatus
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameCaptureResult
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotFormat
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import kotlinx.coroutines.guava.await
 
@@ -29,6 +32,10 @@ enum class CustomCommands(val customAction: String) {
     SET_VIDEO_DECODER_MODE(customAction = "SET_VIDEO_DECODER_MODE"),
     SET_AUDIO_DECODER_MODE(customAction = "SET_AUDIO_DECODER_MODE"),
     TRY_DECODER_FALLBACK(customAction = "TRY_DECODER_FALLBACK"),
+    GET_FRAME_INFO(customAction = "GET_FRAME_INFO"),
+    SET_FRAME_NAV_MODE(customAction = "SET_FRAME_NAV_MODE"),
+    STEP_FRAME(customAction = "STEP_FRAME"),
+    CAPTURE_FRAME(customAction = "CAPTURE_FRAME"),
     ;
 
     val sessionCommand = SessionCommand(
@@ -56,6 +63,19 @@ enum class CustomCommands(val customAction: String) {
         const val DECODER_RECOVERY_STATUS_KEY = "decoder_recovery_status"
         const val DECODER_RECOVERY_TRACK_TYPE_KEY = "decoder_recovery_track_type"
         const val UNSUPPORTED_DECODER_MODE_KEY = "unsupported_decoder_mode"
+        const val FRAME_NAV_ENABLED_KEY = "frame_nav_enabled"
+        const val FRAME_STEP_DIRECTION_KEY = "frame_step_direction"
+        const val FRAME_POSITION_US_KEY = "frame_position_us"
+        const val FRAME_DURATION_MS_KEY = "frame_duration_ms"
+        const val FRAME_RATE_KEY = "frame_rate"
+        const val FRAME_WIDTH_KEY = "frame_width"
+        const val FRAME_HEIGHT_KEY = "frame_height"
+        const val FRAME_IS_HDR_KEY = "frame_is_hdr"
+        const val SCREENSHOT_FORMAT_KEY = "screenshot_format"
+        const val CAPTURE_SUCCESS_KEY = "capture_success"
+        const val CAPTURE_FILE_NAME_KEY = "capture_file_name"
+        const val CAPTURE_FORMAT_LABEL_KEY = "capture_format_label"
+        const val CAPTURE_ERROR_MESSAGE_KEY = "capture_error_message"
     }
 }
 
@@ -275,3 +295,123 @@ internal fun Bundle.decoderMode(key: String): DecoderMode? {
     val value = getString(key) ?: return null
     return DecoderMode.entries.find { it.name == value }
 }
+
+suspend fun MediaController.getFrameInfo(): FrameInfo {
+    val result = sendCustomCommand(
+        CustomCommands.GET_FRAME_INFO.sessionCommand,
+        Bundle.EMPTY,
+    ).await()
+    return result.extras.toFrameInfo()
+}
+
+suspend fun MediaController.setFrameNavMode(enabled: Boolean) {
+    val args = Bundle().apply {
+        putBoolean(
+            CustomCommands.FRAME_NAV_ENABLED_KEY,
+            enabled,
+        )
+    }
+    sendCustomCommand(
+        CustomCommands.SET_FRAME_NAV_MODE.sessionCommand,
+        args,
+    ).await()
+}
+
+suspend fun MediaController.stepFrame(direction: Int): FrameInfo {
+    val args = Bundle().apply {
+        putInt(
+            CustomCommands.FRAME_STEP_DIRECTION_KEY,
+            direction,
+        )
+    }
+    val result = sendCustomCommand(
+        CustomCommands.STEP_FRAME.sessionCommand,
+        args,
+    ).await()
+    return result.extras.toFrameInfo()
+}
+
+suspend fun MediaController.captureOriginalFrame(format: ScreenshotFormat): FrameCaptureResult {
+    val args = Bundle().apply {
+        putString(
+            CustomCommands.SCREENSHOT_FORMAT_KEY,
+            format.name,
+        )
+    }
+    val result = sendCustomCommand(
+        CustomCommands.CAPTURE_FRAME.sessionCommand,
+        args,
+    ).await()
+    val extras = result.extras
+    return FrameCaptureResult(
+        success = extras.getBoolean(
+            CustomCommands.CAPTURE_SUCCESS_KEY,
+            false,
+        ),
+        fileName = extras.getString(CustomCommands.CAPTURE_FILE_NAME_KEY),
+        width = extras.getInt(
+            CustomCommands.FRAME_WIDTH_KEY,
+            0,
+        ),
+        height = extras.getInt(
+            CustomCommands.FRAME_HEIGHT_KEY,
+            0,
+        ),
+        formatLabel = extras.getString(CustomCommands.CAPTURE_FORMAT_LABEL_KEY),
+        errorMessage = extras.getString(CustomCommands.CAPTURE_ERROR_MESSAGE_KEY),
+    )
+}
+
+internal fun FrameInfo.toBundle(): Bundle = Bundle().apply {
+    putLong(
+        CustomCommands.FRAME_POSITION_US_KEY,
+        positionUs,
+    )
+    putLong(
+        CustomCommands.FRAME_DURATION_MS_KEY,
+        durationMs,
+    )
+    putFloat(
+        CustomCommands.FRAME_RATE_KEY,
+        frameRate,
+    )
+    putInt(
+        CustomCommands.FRAME_WIDTH_KEY,
+        width,
+    )
+    putInt(
+        CustomCommands.FRAME_HEIGHT_KEY,
+        height,
+    )
+    putBoolean(
+        CustomCommands.FRAME_IS_HDR_KEY,
+        isHdr,
+    )
+}
+
+internal fun Bundle.toFrameInfo(): FrameInfo = FrameInfo(
+    positionUs = getLong(
+        CustomCommands.FRAME_POSITION_US_KEY,
+        0L,
+    ),
+    durationMs = getLong(
+        CustomCommands.FRAME_DURATION_MS_KEY,
+        0L,
+    ),
+    frameRate = getFloat(
+        CustomCommands.FRAME_RATE_KEY,
+        0f,
+    ),
+    width = getInt(
+        CustomCommands.FRAME_WIDTH_KEY,
+        0,
+    ),
+    height = getInt(
+        CustomCommands.FRAME_HEIGHT_KEY,
+        0,
+    ),
+    isHdr = getBoolean(
+        CustomCommands.FRAME_IS_HDR_KEY,
+        false,
+    ),
+)

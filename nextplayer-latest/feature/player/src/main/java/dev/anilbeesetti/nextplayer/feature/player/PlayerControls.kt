@@ -49,6 +49,7 @@ fun PlayerControls(
     onPlayInBackgroundClick: () -> Unit,
     onToggleTimeDisplay: () -> Unit,
     onPictureInPictureClick: () -> Unit,
+    onQuickScreenshotClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     middleControlsModifier: Modifier = Modifier,
 ) {
@@ -109,6 +110,8 @@ fun PlayerControls(
                         onShowOverlay(OverlayView.VIDEO_CONTENT_SCALE)
                     },
                     onPictureInPictureClick = onPictureInPictureClick,
+                    onFrameNavigationClick = { onShowOverlay(OverlayView.FRAME_NAVIGATION) },
+                    onQuickScreenshotClick = onQuickScreenshotClick,
                 )
             }
         }
