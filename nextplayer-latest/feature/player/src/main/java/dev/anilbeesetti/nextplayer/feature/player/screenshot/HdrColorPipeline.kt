@@ -59,7 +59,7 @@ object HdrColorPipeline {
     private const val DYNAMIC_PEAK_SAMPLE_STRIDE = 2
     private const val DYNAMIC_PEAK_TAIL_DIVISOR = 20_000
     private const val HIGHLIGHT_DESAT_START = 0.65f
-    private const val HIGHLIGHT_DESAT_STRENGTH = 0.35f
+    private const val HIGHLIGHT_DESAT_STRENGTH = 0.28f
     private const val HIGHLIGHT_WHITE_MIX = 0.75f
     private const val GAMUT_LOWER_SOFT_THRESHOLD = 0.85f
     private const val GAMUT_UPPER_SOFT_THRESHOLD = 0.82f
