@@ -9,8 +9,9 @@ import java.util.zip.Deflater
  * Lossless 8-bit Truecolor RGB PNG encoder with configurable DEFLATE compression level (0-9),
  * matching `mpv`'s `screenshot-png-compression` behavior.
  *
- * Emits standard `sRGB`, `gAMA` (1/2.2), and `cICP` (BT.709 / sRGB / Full) metadata chunks and
- * strips the unused alpha channel so opaque video frames save cleanly as 8-bit RGB PNG.
+ * Streams one scanline at a time (~90 KB peak heap even for 4K 3840x2160 frames), emits standard
+ * `sRGB`, `gAMA` (1/2.2), and `cICP` (BT.709 / sRGB / Full) metadata chunks, and strips the unused
+ * alpha channel so opaque video frames save cleanly as 8-bit RGB PNG.
  */
 object LosslessPngEncoder {
     private val PNG_SIGNATURE = byteArrayOf(
@@ -44,23 +45,30 @@ object LosslessPngEncoder {
         val height = bitmap.height
         if (width <= 0 || height <= 0) return false
 
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(
-            pixels,
-            0,
-            width,
-            0,
-            0,
-            width,
-            height,
-        )
-        encodeRgb8SrgbFromArgb(
+        val rowPixels = IntArray(width)
+        encodeRgb8SrgbRows(
             width = width,
             height = height,
-            argbPixels = pixels,
             compressionLevel = compressionLevel,
             output = output,
-        )
+        ) { y, rowRgb ->
+            bitmap.getPixels(
+                rowPixels,
+                0,
+                width,
+                0,
+                y,
+                width,
+                1,
+            )
+            var outIdx = 0
+            for (x in 0 until width) {
+                val argb = rowPixels[x]
+                rowRgb[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
+                rowRgb[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
+                rowRgb[outIdx++] = (argb and 0xFF).toByte()
+            }
+        }
         return true
     }
 
@@ -74,11 +82,41 @@ object LosslessPngEncoder {
         require(argbPixels.size >= width * height) {
             "Pixel buffer too small for ${width}x$height"
         }
+        encodeRgb8SrgbRows(
+            width = width,
+            height = height,
+            compressionLevel = compressionLevel,
+            output = output,
+        ) { y, rowRgb ->
+            val rowOffset = y * width
+            var outIdx = 0
+            for (x in 0 until width) {
+                val argb = argbPixels[rowOffset + x]
+                rowRgb[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
+                rowRgb[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
+                rowRgb[outIdx++] = (argb and 0xFF).toByte()
+            }
+        }
+    }
+
+    internal fun encodeRgb8SrgbRows(
+        width: Int,
+        height: Int,
+        compressionLevel: Int = DEFAULT_COMPRESSION_LEVEL,
+        output: OutputStream,
+        fillRowRgb8: (y: Int, rowRgb: ByteArray) -> Unit,
+    ) {
+        require(width > 0 && height > 0) {
+            "Invalid PNG dimensions: ${width}x$height"
+        }
         val level = compressionLevel.coerceIn(
             minimumValue = MIN_COMPRESSION_LEVEL,
             maximumValue = MAX_COMPRESSION_LEVEL,
         )
         val useSubFilter = level > 0
+        val chunkHeader = ByteArray(8)
+        val chunkCrc = ByteArray(4)
+        val crc = CRC32()
 
         output.write(PNG_SIGNATURE)
 
@@ -103,6 +141,9 @@ object LosslessPngEncoder {
             type = "IHDR",
             data = ihdr,
             length = ihdr.size,
+            headerBuf = chunkHeader,
+            crcBuf = chunkCrc,
+            crc = crc,
         )
 
         // Standard sRGB + gAMA (0.45455) + cICP (BT.709 primaries, sRGB transfer, RGB, Full)
@@ -111,6 +152,9 @@ object LosslessPngEncoder {
             type = "sRGB",
             data = byteArrayOf(0),
             length = 1,
+            headerBuf = chunkHeader,
+            crcBuf = chunkCrc,
+            crc = crc,
         )
         val gammaData = ByteArray(4)
         writeIntBe(
@@ -123,6 +167,9 @@ object LosslessPngEncoder {
             type = "gAMA",
             data = gammaData,
             length = gammaData.size,
+            headerBuf = chunkHeader,
+            crcBuf = chunkCrc,
+            crc = crc,
         )
         val cicpData = byteArrayOf(
             1,
@@ -135,6 +182,9 @@ object LosslessPngEncoder {
             type = "cICP",
             data = cicpData,
             length = cicpData.size,
+            headerBuf = chunkHeader,
+            crcBuf = chunkCrc,
+            crc = crc,
         )
 
         val rowBytes = width * BYTES_PER_PIXEL_RGB8
@@ -146,14 +196,10 @@ object LosslessPngEncoder {
         val compressedBuf = ByteArray(IDAT_CHUNK_SIZE)
         try {
             for (y in 0 until height) {
-                val rowOffset = y * width
-                var outIdx = 0
-                for (x in 0 until width) {
-                    val argb = argbPixels[rowOffset + x]
-                    rowRaw[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
-                    rowRaw[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
-                    rowRaw[outIdx++] = (argb and 0xFF).toByte()
-                }
+                fillRowRgb8(
+                    y,
+                    rowRaw,
+                )
                 if (useSubFilter) {
                     for (i in 0 until BYTES_PER_PIXEL_RGB8.coerceAtMost(rowBytes)) {
                         filteredRow[i + 1] = rowRaw[i]
@@ -181,6 +227,9 @@ object LosslessPngEncoder {
                             type = "IDAT",
                             data = compressedBuf,
                             length = count,
+                            headerBuf = chunkHeader,
+                            crcBuf = chunkCrc,
+                            crc = crc,
                         )
                     }
                 }
@@ -194,6 +243,9 @@ object LosslessPngEncoder {
                         type = "IDAT",
                         data = compressedBuf,
                         length = count,
+                        headerBuf = chunkHeader,
+                        crcBuf = chunkCrc,
+                        crc = crc,
                     )
                 }
             }
@@ -206,6 +258,9 @@ object LosslessPngEncoder {
             type = "IEND",
             data = ByteArray(0),
             length = 0,
+            headerBuf = chunkHeader,
+            crcBuf = chunkCrc,
+            crc = crc,
         )
         output.flush()
     }
@@ -251,18 +306,20 @@ object LosslessPngEncoder {
         type: String,
         data: ByteArray,
         length: Int,
+        headerBuf: ByteArray,
+        crcBuf: ByteArray,
+        crc: CRC32,
     ) {
-        val header = ByteArray(8)
         writeIntBe(
-            dest = header,
+            dest = headerBuf,
             offset = 0,
             value = length,
         )
-        header[4] = type[0].code.toByte()
-        header[5] = type[1].code.toByte()
-        header[6] = type[2].code.toByte()
-        header[7] = type[3].code.toByte()
-        output.write(header)
+        headerBuf[4] = type[0].code.toByte()
+        headerBuf[5] = type[1].code.toByte()
+        headerBuf[6] = type[2].code.toByte()
+        headerBuf[7] = type[3].code.toByte()
+        output.write(headerBuf)
         if (length > 0) {
             output.write(
                 data,
@@ -270,9 +327,9 @@ object LosslessPngEncoder {
                 length,
             )
         }
-        val crc = CRC32()
+        crc.reset()
         crc.update(
-            header,
+            headerBuf,
             4,
             4,
         )
@@ -283,13 +340,12 @@ object LosslessPngEncoder {
                 length,
             )
         }
-        val crcBytes = ByteArray(4)
         writeIntBe(
-            dest = crcBytes,
+            dest = crcBuf,
             offset = 0,
             value = crc.value.toInt(),
         )
-        output.write(crcBytes)
+        output.write(crcBuf)
     }
 
     private fun writeIntBe(dest: ByteArray, offset: Int, value: Int) {

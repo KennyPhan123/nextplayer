@@ -1,11 +1,13 @@
 package dev.anilbeesetti.nextplayer.feature.player.screenshot
 
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -218,6 +220,118 @@ class HdrColorPipelineTest {
             "1000-nit peak should hit near-max gainmap, got $peakGainByte",
             peakGainByte >= 250,
         )
+    }
+
+    @Test
+    fun `streaming row tone-mapping matches full-frame output bit-for-bit for 10-bit and F16`() {
+        val width = 8
+        val height = 3
+        val sourcePeak = 527f
+        val scaleLut = HdrColorPipeline.buildBt2390ScaleLut(sourcePeakNits = sourcePeak)
+
+        val packedPixels = IntArray(width * height) { idx ->
+            val r = (idx * 41) and 0x3FF
+            val g = (idx * 83 + 100) and 0x3FF
+            val b = (idx * 29 + 500) and 0x3FF
+            (3 shl 30) or (b shl 20) or (g shl 10) or r
+        }
+        val expected10Bit = HdrColorPipeline.toneMapRgba1010102ToSdrAndGainmap(
+            width = width,
+            height = height,
+            pixels = packedPixels,
+            sourcePeakNits = sourcePeak,
+            computeGainmap = false,
+        ).sdrArgb
+
+        val expectedPng = ByteArrayOutputStream().also { out ->
+            LosslessPngEncoder.encodeRgb8SrgbFromArgb(
+                width = width,
+                height = height,
+                argbPixels = expected10Bit,
+                compressionLevel = 4,
+                output = out,
+            )
+        }.toByteArray()
+
+        val rowPacked = IntArray(width)
+        val streamedPng = ByteArrayOutputStream().also { out ->
+            LosslessPngEncoder.encodeRgb8SrgbRows(
+                width = width,
+                height = height,
+                compressionLevel = 4,
+                output = out,
+            ) { y, rowRgb ->
+                System.arraycopy(
+                    packedPixels,
+                    y * width,
+                    rowPacked,
+                    0,
+                    width,
+                )
+                HdrColorPipeline.toneMapRgba1010102RowToRgb8(
+                    packedRow = rowPacked,
+                    width = width,
+                    scaleLut = scaleLut,
+                    outRgb = rowRgb,
+                )
+            }
+        }.toByteArray()
+
+        assertArrayEquals(
+            expectedPng,
+            streamedPng,
+        )
+
+        val halfSampleValues = shortArrayOf(
+            0x0000.toShort(),
+            0x3400.toShort(),
+            0x3800.toShort(),
+            0x3A00.toShort(),
+            0x3C00.toShort(),
+        )
+        val halfPixels = ShortArray(width * height * 4) { idx ->
+            halfSampleValues[idx % halfSampleValues.size]
+        }
+        val expectedF16 = HdrColorPipeline.toneMapRgbaF16ToSdrAndGainmap(
+            width = width,
+            height = height,
+            halfChannels = halfPixels,
+            sourcePeakNits = sourcePeak,
+            computeGainmap = false,
+        ).sdrArgb
+
+        val rowHalf = ShortArray(width * 4)
+        val rowRgb = ByteArray(width * 3)
+        for (y in 0 until height) {
+            System.arraycopy(
+                halfPixels,
+                y * width * 4,
+                rowHalf,
+                0,
+                width * 4,
+            )
+            HdrColorPipeline.toneMapRgbaF16RowToRgb8(
+                halfRow = rowHalf,
+                width = width,
+                scaleLut = scaleLut,
+                outRgb = rowRgb,
+            )
+            for (x in 0 until width) {
+                val argb = expectedF16[y * width + x]
+                assertEquals(
+                    (argb ushr 16) and 0xFF,
+                    rowRgb[x * 3].toInt() and 0xFF,
+                )
+                assertEquals(
+                    (argb ushr 8) and 0xFF,
+                    rowRgb[x * 3 + 1].toInt() and 0xFF,
+                )
+                assertEquals(
+                    argb and 0xFF,
+                    rowRgb[x * 3 + 2].toInt() and 0xFF,
+                )
+            }
+        }
     }
 
     private fun buildCta861StaticInfo(

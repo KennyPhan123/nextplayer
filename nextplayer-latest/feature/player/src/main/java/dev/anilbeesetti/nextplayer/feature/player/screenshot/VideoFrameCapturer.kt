@@ -197,33 +197,9 @@ class VideoFrameCapturer(
         val extractedBitmap = extracted.bitmap
         val ownedByCache = extracted.ownedByCache
         val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(hdrStaticInfo = hdrStaticInfo)
-        val sdrBitmap: Bitmap
-        try {
-            sdrBitmap = if (extracted.isHdrBuffer && isHighBitDepthBitmap(extractedBitmap)) {
-                HdrColorPipeline.createCinemaSdrBitmap(
-                    hdrBitmap = extractedBitmap,
-                    sourcePeakNits = sourcePeakNits,
-                ) ?: extractedBitmap
-            } else {
-                extractedBitmap
-            }
-        } catch (error: Throwable) {
-            if (!ownedByCache) {
-                recycleSafely(bitmap = extractedBitmap)
-            }
-            val detail = formatExtractionError(throwable = error)
-            Logger.logError(
-                tag = TAG,
-                message = "HDR tone-mapping failed: $detail",
-            )
-            return FrameCaptureResult(
-                success = false,
-                errorMessage = "Tone-map: $detail",
-            )
-        }
-        if (!ownedByCache && sdrBitmap !== extractedBitmap) {
-            recycleSafely(bitmap = extractedBitmap)
-        }
+        val streamHdrToneMap = extracted.isHdrBuffer && isHighBitDepthBitmap(extractedBitmap)
+        val width = extractedBitmap.width
+        val height = extractedBitmap.height
 
         return try {
             val fileName = buildScreenshotFileName(
@@ -239,11 +215,24 @@ class VideoFrameCapturer(
                     outputStream,
                     65_536,
                 ).use { buffered ->
-                    LosslessPngEncoder.encodeSdrBitmapToRgb8Png(
-                        bitmap = sdrBitmap,
-                        compressionLevel = compressionLevel,
-                        output = buffered,
-                    )
+                    if (streamHdrToneMap) {
+                        HdrColorPipeline.encodeHdrBitmapToSdrRgb8Png(
+                            hdrBitmap = extractedBitmap,
+                            sourcePeakNits = sourcePeakNits,
+                            compressionLevel = compressionLevel,
+                            output = buffered,
+                        ) || LosslessPngEncoder.encodeSdrBitmapToRgb8Png(
+                            bitmap = extractedBitmap,
+                            compressionLevel = compressionLevel,
+                            output = buffered,
+                        )
+                    } else {
+                        LosslessPngEncoder.encodeSdrBitmapToRgb8Png(
+                            bitmap = extractedBitmap,
+                            compressionLevel = compressionLevel,
+                            output = buffered,
+                        )
+                    }
                 }
             }
             if (!saved) {
@@ -252,12 +241,12 @@ class VideoFrameCapturer(
                     errorMessage = "Failed to save image to gallery",
                 )
             }
-            val label = "${sdrBitmap.width}x${sdrBitmap.height} · PNG (L$compressionLevel)"
+            val label = "${width}x$height · PNG (L$compressionLevel)"
             FrameCaptureResult(
                 success = true,
                 fileName = fileName,
-                width = sdrBitmap.width,
-                height = sdrBitmap.height,
+                width = width,
+                height = height,
                 formatLabel = label,
             )
         } catch (error: Throwable) {
@@ -271,9 +260,8 @@ class VideoFrameCapturer(
                 errorMessage = "Save: $detail",
             )
         } finally {
-            val canRecycleSdr = !ownedByCache || sdrBitmap !== extractedBitmap
-            if (canRecycleSdr) {
-                recycleSafely(bitmap = sdrBitmap)
+            if (!ownedByCache) {
+                recycleSafely(bitmap = extractedBitmap)
             }
         }
     }
