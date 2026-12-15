@@ -88,8 +88,16 @@ class HdrColorPipelineTest {
             maxFall = 400,
         )
         assertEquals(
-            1000f,
+            4000f,
             HdrColorPipeline.parseSourcePeakNits(hdrStaticInfo = highPeakMeta),
+            1e-4f,
+        )
+        assertEquals(
+            1000f,
+            HdrColorPipeline.parseSourcePeakNits(
+                hdrStaticInfo = highPeakMeta,
+                maxCeilingNits = HdrColorPipeline.HLG_MAX_NITS,
+            ),
             1e-4f,
         )
 
@@ -226,8 +234,11 @@ class HdrColorPipelineTest {
     fun `streaming row tone-mapping matches full-frame output bit-for-bit for 10-bit and F16`() {
         val width = 8
         val height = 3
-        val sourcePeak = 527f
-        val scaleLut = HdrColorPipeline.buildBt2390ScaleLut(sourcePeakNits = sourcePeak)
+        val sourcePeak = 4000f
+        val scaleByCodeLut = HdrColorPipeline.buildBt2390ScaleLutFor10Bit(
+            sourcePeakNits = sourcePeak,
+            transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
+        )
 
         val packedPixels = IntArray(width * height) { idx ->
             val r = (idx * 41) and 0x3FF
@@ -241,6 +252,7 @@ class HdrColorPipelineTest {
             pixels = packedPixels,
             sourcePeakNits = sourcePeak,
             computeGainmap = false,
+            transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
         ).sdrArgb
 
         val expectedPng = ByteArrayOutputStream().also { out ->
@@ -271,7 +283,8 @@ class HdrColorPipelineTest {
                 HdrColorPipeline.toneMapRgba1010102RowToRgb8(
                     packedRow = rowPacked,
                     width = width,
-                    scaleLut = scaleLut,
+                    nitsLut = HdrColorPipeline.pq10BitToNitsLut,
+                    scaleByCodeLut = scaleByCodeLut,
                     outRgb = rowRgb,
                 )
             }
@@ -298,8 +311,10 @@ class HdrColorPipelineTest {
             halfChannels = halfPixels,
             sourcePeakNits = sourcePeak,
             computeGainmap = false,
+            transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
         ).sdrArgb
 
+        val scaleByPqLut = HdrColorPipeline.buildBt2390ScaleLutByPq(sourcePeakNits = sourcePeak)
         val rowHalf = ShortArray(width * 4)
         val rowRgb = ByteArray(width * 3)
         for (y in 0 until height) {
@@ -313,7 +328,8 @@ class HdrColorPipelineTest {
             HdrColorPipeline.toneMapRgbaF16RowToRgb8(
                 halfRow = rowHalf,
                 width = width,
-                scaleLut = scaleLut,
+                transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
+                scaleByPqLut = scaleByPqLut,
                 outRgb = rowRgb,
             )
             for (x in 0 until width) {
@@ -332,6 +348,110 @@ class HdrColorPipelineTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `pq passthrough via hlg round-trip preserves full 0 to 10000 nit range without clipping`() {
+        val testNits = floatArrayOf(
+            0.5f,
+            18f,
+            100f,
+            203f,
+            1000f,
+            2500f,
+            4000f,
+            10000f,
+        )
+        for (nits in testNits) {
+            // Simulate PqEncodingGlEffect -> FrameReader hlgOetf -> 10-bit quantization -> decode.
+            val pq = HdrColorPipeline.pqOetfFromNits(nits = nits)
+            val preHlg = HdrColorPipeline.hlgEotfToNits(hlg = pq) / HdrColorPipeline.HLG_MAX_NITS
+            val frameReaderOut = HdrColorPipeline.hlgOetfFromNormalized(linear = preHlg)
+            val code10Bit = (frameReaderOut * 1023f + 0.5f).toInt().coerceIn(
+                minimumValue = 0,
+                maximumValue = 1023,
+            )
+            val recoveredNits = HdrColorPipeline.pq10BitToNitsLut[code10Bit]
+            assertEquals(
+                "10-bit PQ passthrough mismatch for $nits nits",
+                nits,
+                recoveredNits,
+                maxOf(
+                    0.5f,
+                    nits * 0.015f,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `maxRGB BT2390 preserves fiery red lasers and 4000-nit rocket highlight detail`() {
+        val sourcePeak = 4000f
+
+        // Bright 3500-nit red laser: should remain vivid red-orange, not blow out to white.
+        val laserMax = 3500f
+        val laserScale = HdrColorPipeline.bt2390ToneMapNits(
+            yNits = laserMax,
+            sourcePeakNits = sourcePeak,
+        ) / laserMax
+        val laserArgb = HdrColorPipeline.toneMapMaxRgbNitsToArgb(
+            rNits = 3500f,
+            gNits = 350f,
+            bNits = 150f,
+            scale = laserScale,
+        )
+        val laserR = (laserArgb ushr 16) and 0xFF
+        val laserG = (laserArgb ushr 8) and 0xFF
+        val laserB = laserArgb and 0xFF
+        assertTrue(
+            "Laser red channel should stay strong, got R=$laserR",
+            laserR >= 245,
+        )
+        assertTrue(
+            "Laser green/blue must not wash out to white, got RGB=($laserR,$laserG,$laserB)",
+            laserG < 150 && laserB < 150,
+        )
+
+        // 3800-nit warm thruster flame vs 4000-nit white core must retain highlight detail.
+        val flameScale = HdrColorPipeline.bt2390ToneMapNits(
+            yNits = 3800f,
+            sourcePeakNits = sourcePeak,
+        ) / 3800f
+        val flameArgb = HdrColorPipeline.toneMapMaxRgbNitsToArgb(
+            rNits = 3800f,
+            gNits = 2600f,
+            bNits = 1600f,
+            scale = flameScale,
+        )
+        val flameR = (flameArgb ushr 16) and 0xFF
+        val flameG = (flameArgb ushr 8) and 0xFF
+        val flameB = flameArgb and 0xFF
+        assertTrue(
+            "Thruster flame should keep warm orange-peach gradation, got ($flameR,$flameG,$flameB)",
+            flameR > flameG && flameG > flameB && flameB < 210,
+        )
+    }
+
+    @Test
+    fun `dynamic histogram peak detects 4000-nit highlights and ignores single-pixel spikes`() {
+        val histogram = IntArray(1024)
+        val midBin = (HdrColorPipeline.pqOetfFromNits(nits = 100f) * 1023f).toInt()
+        val flameBin = (HdrColorPipeline.pqOetfFromNits(nits = 3500f) * 1023f).toInt()
+        histogram[midBin] = 1_990_000
+        histogram[flameBin] = 9_999
+        histogram[1023] = 1 // 1-pixel 10000-nit spike
+
+        val peak = HdrColorPipeline.resolveDynamicPeakNitsFromHistogram(
+            histogram10Bit = histogram,
+            totalSamples = 2_000_000,
+            transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
+            fallbackPeakNits = 1000f,
+        )
+        assertEquals(
+            3500f,
+            peak,
+            150f,
+        )
     }
 
     private fun buildCta861StaticInfo(

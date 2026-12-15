@@ -169,10 +169,12 @@ class VideoFrameCapturer(
                     positionMs = safePositionMs,
                     bitmap = fresh.bitmap,
                     isHdrBuffer = fresh.isHdrBuffer,
+                    transferEncoding = fresh.transferEncoding,
                 )
                 ExtractedFrame(
                     bitmap = fresh.bitmap,
                     isHdrBuffer = fresh.isHdrBuffer,
+                    transferEncoding = fresh.transferEncoding,
                     ownedByCache = cached,
                 )
             }
@@ -196,7 +198,11 @@ class VideoFrameCapturer(
     ): FrameCaptureResult {
         val extractedBitmap = extracted.bitmap
         val ownedByCache = extracted.ownedByCache
-        val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(hdrStaticInfo = hdrStaticInfo)
+        val transferEncoding = extracted.transferEncoding
+        val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(
+            hdrStaticInfo = hdrStaticInfo,
+            maxCeilingNits = HdrColorPipeline.ceilingNitsFor(transferEncoding = transferEncoding),
+        )
         val streamHdrToneMap = extracted.isHdrBuffer && isHighBitDepthBitmap(extractedBitmap)
         val width = extractedBitmap.width
         val height = extractedBitmap.height
@@ -221,6 +227,7 @@ class VideoFrameCapturer(
                             sourcePeakNits = sourcePeakNits,
                             compressionLevel = compressionLevel,
                             output = buffered,
+                            transferEncoding = transferEncoding,
                         ) || LosslessPngEncoder.encodeSdrBitmapToRgb8Png(
                             bitmap = extractedBitmap,
                             compressionLevel = compressionLevel,
@@ -361,10 +368,16 @@ class VideoFrameCapturer(
             if (bitmap.isRecycled) {
                 throw IllegalStateException("Extracted bitmap was recycled")
             }
+            val transferEncoding = if (attempt.extractHdrFrames && attempt.usePqPassthrough) {
+                HdrTransferEncoding.PQ_10000_NITS
+            } else {
+                HdrTransferEncoding.HLG_1000_NITS
+            }
             ExtractionOutcome(
                 extracted = ExtractedFrame(
                     bitmap = bitmap,
                     isHdrBuffer = attempt.extractHdrFrames,
+                    transferEncoding = transferEncoding,
                     ownedByCache = false,
                 ),
             )
@@ -415,6 +428,9 @@ class VideoFrameCapturer(
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         ) {
             builder.setExtractHdrFrames(true)
+            if (attempt.usePqPassthrough) {
+                builder.setEffects(listOf(PqEncodingGlEffect))
+            }
         }
         return builder.build()
     }
@@ -436,6 +452,7 @@ class VideoFrameCapturer(
             ExtractedFrame(
                 bitmap = cached.bitmap,
                 isHdrBuffer = cached.isHdrBuffer,
+                transferEncoding = cached.transferEncoding,
                 ownedByCache = true,
             )
         } else {
@@ -449,6 +466,7 @@ class VideoFrameCapturer(
         positionMs: Long,
         bitmap: Bitmap,
         isHdrBuffer: Boolean,
+        transferEncoding: HdrTransferEncoding,
     ): Boolean {
         var evicted: CachedFrame? = null
         val stored = synchronized(cacheLock) {
@@ -459,6 +477,7 @@ class VideoFrameCapturer(
                     uriString = uriString,
                     positionMs = positionMs,
                     isHdrBuffer = isHdrBuffer,
+                    transferEncoding = transferEncoding,
                     bitmap = bitmap,
                 )
                 true
@@ -577,11 +596,16 @@ class VideoFrameCapturer(
         val extractHdrFrames: Boolean,
         val rewriteDolbyVisionToBaseLayer: Boolean,
         val preferSoftwareDecoder: Boolean,
+        val usePqPassthrough: Boolean = false,
     ) {
         val shortLabel: String
             get() {
                 val dec = if (preferSoftwareDecoder) "SW" else "HW"
-                val hdr = if (extractHdrFrames) "HDR" else "SDR"
+                val hdr = when {
+                    extractHdrFrames && usePqPassthrough -> "PQ"
+                    extractHdrFrames -> "HLG"
+                    else -> "SDR"
+                }
                 val dv = if (rewriteDolbyVisionToBaseLayer) "BL" else "NAT"
                 return "$dec-$hdr-$dv"
             }
@@ -592,12 +616,14 @@ class VideoFrameCapturer(
         val uriString: String,
         val positionMs: Long,
         val isHdrBuffer: Boolean,
+        val transferEncoding: HdrTransferEncoding,
         val bitmap: Bitmap,
     )
 
     private class ExtractedFrame(
         val bitmap: Bitmap,
         val isHdrBuffer: Boolean,
+        val transferEncoding: HdrTransferEncoding,
         val ownedByCache: Boolean,
     )
 
@@ -656,6 +682,15 @@ class VideoFrameCapturer(
                                 extractHdrFrames = true,
                                 rewriteDolbyVisionToBaseLayer = false,
                                 preferSoftwareDecoder = false,
+                                usePqPassthrough = true,
+                            ),
+                        )
+                        add(
+                            ExtractionAttempt(
+                                extractHdrFrames = true,
+                                rewriteDolbyVisionToBaseLayer = false,
+                                preferSoftwareDecoder = false,
+                                usePqPassthrough = false,
                             ),
                         )
                     }
@@ -685,6 +720,15 @@ class VideoFrameCapturer(
                                 extractHdrFrames = true,
                                 rewriteDolbyVisionToBaseLayer = preferBaseLayerFirst,
                                 preferSoftwareDecoder = false,
+                                usePqPassthrough = true,
+                            ),
+                        )
+                        add(
+                            ExtractionAttempt(
+                                extractHdrFrames = true,
+                                rewriteDolbyVisionToBaseLayer = preferBaseLayerFirst,
+                                preferSoftwareDecoder = false,
+                                usePqPassthrough = false,
                             ),
                         )
                         add(
@@ -692,6 +736,7 @@ class VideoFrameCapturer(
                                 extractHdrFrames = true,
                                 rewriteDolbyVisionToBaseLayer = !preferBaseLayerFirst,
                                 preferSoftwareDecoder = false,
+                                usePqPassthrough = true,
                             ),
                         )
                         add(
@@ -699,6 +744,7 @@ class VideoFrameCapturer(
                                 extractHdrFrames = true,
                                 rewriteDolbyVisionToBaseLayer = true,
                                 preferSoftwareDecoder = true,
+                                usePqPassthrough = true,
                             ),
                         )
                     }
@@ -733,6 +779,15 @@ class VideoFrameCapturer(
                             extractHdrFrames = true,
                             rewriteDolbyVisionToBaseLayer = false,
                             preferSoftwareDecoder = false,
+                            usePqPassthrough = true,
+                        ),
+                    )
+                    add(
+                        ExtractionAttempt(
+                            extractHdrFrames = true,
+                            rewriteDolbyVisionToBaseLayer = false,
+                            preferSoftwareDecoder = false,
+                            usePqPassthrough = false,
                         ),
                     )
                     add(
@@ -740,6 +795,7 @@ class VideoFrameCapturer(
                             extractHdrFrames = true,
                             rewriteDolbyVisionToBaseLayer = false,
                             preferSoftwareDecoder = true,
+                            usePqPassthrough = true,
                         ),
                     )
                 }

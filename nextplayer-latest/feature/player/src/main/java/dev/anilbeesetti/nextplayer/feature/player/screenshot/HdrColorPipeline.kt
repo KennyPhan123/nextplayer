@@ -7,25 +7,38 @@ import androidx.annotation.RequiresApi
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.IntBuffer
+import java.nio.ShortBuffer
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
+
+/** Transfer encoding carried in the high-bit-depth HDR [Bitmap] returned by `FrameExtractor`. */
+enum class HdrTransferEncoding {
+    /** Standard Media3 `FrameExtractor` HLG output (`0..1` maps `0..1,000` optical nits). */
+    HLG_1000_NITS,
+
+    /** Full-range ST.2084 PQ passthrough via [PqEncodingGlEffect] (`0..1` maps `0..10k` nits). */
+    PQ_10000_NITS,
+}
 
 /**
- * Cinema-grade HDR color conversion pipeline operating on Media3 FrameExtractor's BT.2020 HLG
- * optical frames (where linear 1.0 = 1000 nits).
+ * Cinema-grade HDR color conversion pipeline matching madVR / libplacebo `bt.2390` highlight
+ * recovery and color preservation.
  *
- * Fixes three known issues in Media3's built-in FrameExtractor shaders on PQ/HDR10 movies:
- * 1. Built-in Ultra HDR shader forgets to scale 1000-nit HDR to 203-nit SDR white (~5x too dark).
- * 2. Built-in SDR tone-mapper uses sdrMaxLuminance = 500 nits (~2.5x darker midtones than madVR).
- * 3. Built-in HDR output forces PQ Blu-ray sources into HLG instead of preserving native PQ.
+ * Uses [PqEncodingGlEffect] to carry unclipped `0..10,000` nit PQ optical data out of Media3's
+ * `FrameExtractor`, measures the actual per-frame highlight peak (99.98th percentile), and applies
+ * ITU-R BT.2390 Hermite roll-off on `maxRGB` so 4,000-nit highlights (lasers, rocket flames, sun
+ * glints) retain rich fire hues and highlight detail instead of clipping to flat white.
  */
 object HdrColorPipeline {
     const val HLG_MAX_NITS = 1000.0f
     const val PQ_MAX_NITS = 10000.0f
     const val SDR_REFERENCE_WHITE_NITS = 203.0f
+    const val MIN_DYNAMIC_PEAK_NITS = 280.0f
     const val ULTRA_HDR_MAX_BOOST = HLG_MAX_NITS / SDR_REFERENCE_WHITE_NITS
     const val GAINMAP_EPSILON = 1.0f / 64.0f
     const val GAINMAP_SCALE_FACTOR = 4
@@ -42,12 +55,18 @@ object HdrColorPipeline {
 
     private const val SRGB_LUT_SIZE = 4096
     private const val TONE_MAP_LUT_SIZE = 4096
+    private const val DYNAMIC_PEAK_SAMPLE_STRIDE = 4
+    private const val DYNAMIC_PEAK_TAIL_DIVISOR = 5000
     private const val CTA861_STATIC_METADATA_SIZE = 25
     private const val CTA861_MAX_MASTERING_OFFSET = 17
     private const val CTA861_MAX_CLL_OFFSET = 21
 
     internal val hlg10BitToNitsLut: FloatArray = FloatArray(1024) { i ->
         hlgEotfToNits(hlg = i / 1023.0f)
+    }
+
+    internal val pq10BitToNitsLut: FloatArray = FloatArray(1024) { i ->
+        pqEotfToNits(pq = i / 1023.0f)
     }
 
     internal val hlg10BitToPq16BitLut: IntArray = IntArray(1024) { i ->
@@ -89,6 +108,23 @@ object HdrColorPipeline {
         )
     }
 
+    /** Exact Media3 HLG OETF mapping normalized linear [0..1] (0..1000 nits) to HLG [0..1]. */
+    fun hlgOetfFromNormalized(linear: Float): Float {
+        val v = linear.coerceIn(
+            minimumValue = 0f,
+            maximumValue = 1f,
+        ).toDouble()
+        val encoded = if (v <= 1.0 / 12.0) {
+            sqrt(3.0 * v)
+        } else {
+            HLG_A * ln(12.0 * v - HLG_B) + HLG_C
+        }
+        return encoded.toFloat().coerceIn(
+            minimumValue = 0f,
+            maximumValue = 1f,
+        )
+    }
+
     /** Exact SMPTE ST.2084 PQ OETF mapping optical linear nits [0..10000] to PQ signal [0..1]. */
     fun pqOetfFromNits(nits: Float): Float {
         val y = (nits / PQ_MAX_NITS).coerceIn(
@@ -127,11 +163,18 @@ object HdrColorPipeline {
 
     /**
      * Parses CTA-861.3 static HDR metadata (as emitted by Media3 MatroskaExtractor/Mp4Extractor)
-     * to obtain content peak luminance for BT.2390 roll-off, capped to Media3's 1000-nit HLG range.
+     * to obtain content peak luminance for BT.2390 roll-off, capped to [maxCeilingNits].
      */
-    fun parseSourcePeakNits(hdrStaticInfo: ByteArray?): Float {
+    fun parseSourcePeakNits(
+        hdrStaticInfo: ByteArray?,
+        maxCeilingNits: Float = PQ_MAX_NITS,
+    ): Float {
+        val defaultPeak = min(
+            HLG_MAX_NITS,
+            maxCeilingNits,
+        )
         if (hdrStaticInfo == null || hdrStaticInfo.size < CTA861_STATIC_METADATA_SIZE) {
-            return HLG_MAX_NITS
+            return defaultPeak
         }
         val buf = ByteBuffer.wrap(hdrStaticInfo).order(ByteOrder.LITTLE_ENDIAN)
         val maxMastering = buf.getShort(CTA861_MAX_MASTERING_OFFSET).toInt() and 0xFFFF
@@ -139,11 +182,11 @@ object HdrColorPipeline {
         val rawPeak = when {
             maxCll in 250..10_000 -> maxCll.toFloat()
             maxMastering in 250..10_000 -> maxMastering.toFloat()
-            else -> HLG_MAX_NITS
+            else -> defaultPeak
         }
         return rawPeak.coerceIn(
             minimumValue = 250f,
-            maximumValue = HLG_MAX_NITS,
+            maximumValue = maxCeilingNits,
         )
     }
 
@@ -187,42 +230,112 @@ object HdrColorPipeline {
         return pqEotfToNits(pq = e2 * eSrcMax).coerceAtMost(maximumValue = targetPeakNits)
     }
 
-    internal fun buildBt2390ScaleLut(
+    /**
+     * Builds a 1024-entry perceptual BT.2390 scale LUT indexed directly by the 10-bit `maxRGB`
+     * code (`0..1023`), eliminating shadow quantization error across the full 0-10,000 nit range.
+     */
+    internal fun buildBt2390ScaleLutFor10Bit(
+        sourcePeakNits: Float,
+        transferEncoding: HdrTransferEncoding,
+        targetPeakNits: Float = SDR_REFERENCE_WHITE_NITS,
+    ): FloatArray {
+        val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
+        return FloatArray(1024) { code ->
+            val maxNits = nitsLut[code]
+            if (maxNits <= 0f) {
+                1.0f
+            } else {
+                val mapped = bt2390ToneMapNits(
+                    yNits = maxNits,
+                    sourcePeakNits = sourcePeakNits,
+                    targetPeakNits = targetPeakNits,
+                )
+                mapped / maxNits
+            }
+        }
+    }
+
+    /** Builds a 4097-entry perceptual BT.2390 scale LUT indexed by PQ signal `[0..1]`. */
+    internal fun buildBt2390ScaleLutByPq(
         sourcePeakNits: Float,
         targetPeakNits: Float = SDR_REFERENCE_WHITE_NITS,
     ): FloatArray = FloatArray(TONE_MAP_LUT_SIZE + 1) { i ->
         if (i == 0) {
             1.0f
         } else {
-            val yIn = (i / TONE_MAP_LUT_SIZE.toFloat()) * HLG_MAX_NITS
-            val yOut = bt2390ToneMapNits(
-                yNits = yIn,
-                sourcePeakNits = sourcePeakNits,
-                targetPeakNits = targetPeakNits,
+            val yIn = pqEotfToNits(pq = i / TONE_MAP_LUT_SIZE.toFloat())
+            if (yIn <= 0f) {
+                1.0f
+            } else {
+                val yOut = bt2390ToneMapNits(
+                    yNits = yIn,
+                    sourcePeakNits = sourcePeakNits,
+                    targetPeakNits = targetPeakNits,
+                )
+                yOut / yIn
+            }
+        }
+    }
+
+    internal fun resolveDynamicPeakNitsFromHistogram(
+        histogram10Bit: IntArray,
+        totalSamples: Int,
+        transferEncoding: HdrTransferEncoding,
+        fallbackPeakNits: Float,
+    ): Float {
+        val ceiling = ceilingNitsFor(transferEncoding = transferEncoding)
+        if (totalSamples <= 0) {
+            return fallbackPeakNits.coerceIn(
+                minimumValue = MIN_DYNAMIC_PEAK_NITS,
+                maximumValue = ceiling,
             )
-            yOut / yIn
+        }
+        val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
+        val tailThreshold = max(
+            1,
+            totalSamples / DYNAMIC_PEAK_TAIL_DIVISOR,
+        )
+        var cumulative = 0
+        var p9998Bin = 0
+        for (bin in 1023 downTo 0) {
+            cumulative += histogram10Bit[bin]
+            if (cumulative >= tailThreshold) {
+                p9998Bin = bin
+                break
+            }
+        }
+        val measuredNits = nitsLut[p9998Bin]
+        return if (measuredNits <= 0f) {
+            fallbackPeakNits.coerceIn(
+                minimumValue = MIN_DYNAMIC_PEAK_NITS,
+                maximumValue = ceiling,
+            )
+        } else {
+            measuredNits.coerceIn(
+                minimumValue = MIN_DYNAMIC_PEAK_NITS,
+                maximumValue = ceiling,
+            )
         }
     }
 
     /**
      * Streams a high-bit-depth HDR [Bitmap] (`RGBA_1010102` or `RGBA_F16`) directly through our
-     * BT.2390 203-nit cinema tone-mapper into a lossless 8-bit RGB PNG one scanline at a time.
+     * dynamic-peak `maxRGB` BT.2390 203-nit tone-mapper into a lossless 8-bit RGB PNG one scanline
+     * at a time.
      *
      * Copies raw pixels into an off-heap direct [ByteBuffer] and processes a single row (~15-30 KB)
-     * at a time on the Java heap, avoiding the ~133 MB of full-frame `IntArray`/intermediate
-     * `Bitmap` allocations that previously caused OOM on 4K multi-track Blu-ray REMUXes.
+     * at a time on the Java heap, avoiding OOM on 4K multi-track Blu-ray REMUXes.
      */
     fun encodeHdrBitmapToSdrRgb8Png(
         hdrBitmap: Bitmap,
         sourcePeakNits: Float,
         compressionLevel: Int,
         output: OutputStream,
+        transferEncoding: HdrTransferEncoding = HdrTransferEncoding.HLG_1000_NITS,
     ): Boolean {
         val width = hdrBitmap.width
         val height = hdrBitmap.height
         if (width <= 0 || height <= 0) return false
-
-        val scaleLut = buildBt2390ScaleLut(sourcePeakNits = sourcePeakNits)
 
         return when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -234,6 +347,20 @@ object HdrColorPipeline {
                 directBuffer.rewind()
                 val intBuf = directBuffer.asIntBuffer()
                 val rowPacked = IntArray(width)
+                val dynamicPeakNits = measureDynamicPeakNitsFrom10BitBuffer(
+                    intBuf = intBuf,
+                    width = width,
+                    height = height,
+                    rowBuf = rowPacked,
+                    transferEncoding = transferEncoding,
+                    fallbackPeakNits = sourcePeakNits,
+                )
+                intBuf.rewind()
+                val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
+                val scaleByCodeLut = buildBt2390ScaleLutFor10Bit(
+                    sourcePeakNits = dynamicPeakNits,
+                    transferEncoding = transferEncoding,
+                )
                 LosslessPngEncoder.encodeRgb8SrgbRows(
                     width = width,
                     height = height,
@@ -244,7 +371,8 @@ object HdrColorPipeline {
                     toneMapRgba1010102RowToRgb8(
                         packedRow = rowPacked,
                         width = width,
-                        scaleLut = scaleLut,
+                        nitsLut = nitsLut,
+                        scaleByCodeLut = scaleByCodeLut,
                         outRgb = rowRgb,
                     )
                 }
@@ -260,6 +388,16 @@ object HdrColorPipeline {
                 directBuffer.rewind()
                 val shortBuf = directBuffer.asShortBuffer()
                 val rowHalf = ShortArray(width * 4)
+                val dynamicPeakNits = measureDynamicPeakNitsFromF16Buffer(
+                    shortBuf = shortBuf,
+                    width = width,
+                    height = height,
+                    rowBuf = rowHalf,
+                    transferEncoding = transferEncoding,
+                    fallbackPeakNits = sourcePeakNits,
+                )
+                shortBuf.rewind()
+                val scaleByPqLut = buildBt2390ScaleLutByPq(sourcePeakNits = dynamicPeakNits)
                 LosslessPngEncoder.encodeRgb8SrgbRows(
                     width = width,
                     height = height,
@@ -270,7 +408,8 @@ object HdrColorPipeline {
                     toneMapRgbaF16RowToRgb8(
                         halfRow = rowHalf,
                         width = width,
-                        scaleLut = scaleLut,
+                        transferEncoding = transferEncoding,
+                        scaleByPqLut = scaleByPqLut,
                         outRgb = rowRgb,
                     )
                 }
@@ -281,23 +420,113 @@ object HdrColorPipeline {
         }
     }
 
+    private fun measureDynamicPeakNitsFrom10BitBuffer(
+        intBuf: IntBuffer,
+        width: Int,
+        height: Int,
+        rowBuf: IntArray,
+        transferEncoding: HdrTransferEncoding,
+        fallbackPeakNits: Float,
+    ): Float {
+        val histogram = IntArray(1024)
+        var totalSamples = 0
+        for (y in 0 until height) {
+            intBuf.get(rowBuf)
+            if (y % DYNAMIC_PEAK_SAMPLE_STRIDE != 0) continue
+            var x = 0
+            while (x < width) {
+                val packed = rowBuf[x]
+                val rCode = packed and 0x3FF
+                val gCode = (packed ushr 10) and 0x3FF
+                val bCode = (packed ushr 20) and 0x3FF
+                val maxCode = max(
+                    rCode,
+                    max(
+                        gCode,
+                        bCode,
+                    ),
+                )
+                histogram[maxCode]++
+                totalSamples++
+                x += DYNAMIC_PEAK_SAMPLE_STRIDE
+            }
+        }
+        return resolveDynamicPeakNitsFromHistogram(
+            histogram10Bit = histogram,
+            totalSamples = totalSamples,
+            transferEncoding = transferEncoding,
+            fallbackPeakNits = fallbackPeakNits,
+        )
+    }
+
+    private fun measureDynamicPeakNitsFromF16Buffer(
+        shortBuf: ShortBuffer,
+        width: Int,
+        height: Int,
+        rowBuf: ShortArray,
+        transferEncoding: HdrTransferEncoding,
+        fallbackPeakNits: Float,
+    ): Float {
+        val histogram = IntArray(1024)
+        var totalSamples = 0
+        for (y in 0 until height) {
+            shortBuf.get(rowBuf)
+            if (y % DYNAMIC_PEAK_SAMPLE_STRIDE != 0) continue
+            var x = 0
+            while (x < width) {
+                val base = x * 4
+                val r = LosslessPngEncoder.halfFloatToUnitFloat(rowBuf[base])
+                val g = LosslessPngEncoder.halfFloatToUnitFloat(rowBuf[base + 1])
+                val b = LosslessPngEncoder.halfFloatToUnitFloat(rowBuf[base + 2])
+                val maxSignal = max(
+                    r,
+                    max(
+                        g,
+                        b,
+                    ),
+                )
+                val bin = (maxSignal * 1023.0f + 0.5f).toInt().coerceIn(
+                    minimumValue = 0,
+                    maximumValue = 1023,
+                )
+                histogram[bin]++
+                totalSamples++
+                x += DYNAMIC_PEAK_SAMPLE_STRIDE
+            }
+        }
+        return resolveDynamicPeakNitsFromHistogram(
+            histogram10Bit = histogram,
+            totalSamples = totalSamples,
+            transferEncoding = transferEncoding,
+            fallbackPeakNits = fallbackPeakNits,
+        )
+    }
+
     internal fun toneMapRgba1010102RowToRgb8(
         packedRow: IntArray,
         width: Int,
-        scaleLut: FloatArray,
+        nitsLut: FloatArray,
+        scaleByCodeLut: FloatArray,
         outRgb: ByteArray,
     ) {
         var outIdx = 0
         for (x in 0 until width) {
             val packed = packedRow[x]
-            val rNits = hlg10BitToNitsLut[packed and 0x3FF]
-            val gNits = hlg10BitToNitsLut[(packed ushr 10) and 0x3FF]
-            val bNits = hlg10BitToNitsLut[(packed ushr 20) and 0x3FF]
-            val argb = toneMapNitsToArgb(
-                rNits = rNits,
-                gNits = gNits,
-                bNits = bNits,
-                scaleLut = scaleLut,
+            val rCode = packed and 0x3FF
+            val gCode = (packed ushr 10) and 0x3FF
+            val bCode = (packed ushr 20) and 0x3FF
+            val maxCode = max(
+                rCode,
+                max(
+                    gCode,
+                    bCode,
+                ),
+            )
+            val argb = toneMapMaxRgbNitsToArgb(
+                rNits = nitsLut[rCode],
+                gNits = nitsLut[gCode],
+                bNits = nitsLut[bCode],
+                scale = scaleByCodeLut[maxCode],
             )
             outRgb[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
             outRgb[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
@@ -308,26 +537,53 @@ object HdrColorPipeline {
     internal fun toneMapRgbaF16RowToRgb8(
         halfRow: ShortArray,
         width: Int,
-        scaleLut: FloatArray,
+        transferEncoding: HdrTransferEncoding,
+        scaleByPqLut: FloatArray,
         outRgb: ByteArray,
     ) {
         var outIdx = 0
         for (x in 0 until width) {
             val base = x * 4
-            val rNits = hlgEotfToNits(
-                hlg = LosslessPngEncoder.halfFloatToUnitFloat(halfRow[base]),
+            val rSignal = LosslessPngEncoder.halfFloatToUnitFloat(halfRow[base])
+            val gSignal = LosslessPngEncoder.halfFloatToUnitFloat(halfRow[base + 1])
+            val bSignal = LosslessPngEncoder.halfFloatToUnitFloat(halfRow[base + 2])
+            val rNits: Float
+            val gNits: Float
+            val bNits: Float
+            val maxPq: Float
+            if (transferEncoding == HdrTransferEncoding.PQ_10000_NITS) {
+                rNits = pqEotfToNits(pq = rSignal)
+                gNits = pqEotfToNits(pq = gSignal)
+                bNits = pqEotfToNits(pq = bSignal)
+                maxPq = max(
+                    rSignal,
+                    max(
+                        gSignal,
+                        bSignal,
+                    ),
+                )
+            } else {
+                rNits = hlgEotfToNits(hlg = rSignal)
+                gNits = hlgEotfToNits(hlg = gSignal)
+                bNits = hlgEotfToNits(hlg = bSignal)
+                val maxNits = max(
+                    rNits,
+                    max(
+                        gNits,
+                        bNits,
+                    ),
+                )
+                maxPq = pqOetfFromNits(nits = maxNits)
+            }
+            val lutIdx = (maxPq * TONE_MAP_LUT_SIZE + 0.5f).toInt().coerceIn(
+                minimumValue = 0,
+                maximumValue = TONE_MAP_LUT_SIZE,
             )
-            val gNits = hlgEotfToNits(
-                hlg = LosslessPngEncoder.halfFloatToUnitFloat(halfRow[base + 1]),
-            )
-            val bNits = hlgEotfToNits(
-                hlg = LosslessPngEncoder.halfFloatToUnitFloat(halfRow[base + 2]),
-            )
-            val argb = toneMapNitsToArgb(
+            val argb = toneMapMaxRgbNitsToArgb(
                 rNits = rNits,
                 gNits = gNits,
                 bNits = bNits,
-                scaleLut = scaleLut,
+                scale = scaleByPqLut[lutIdx],
             )
             outRgb[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
             outRgb[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
@@ -348,8 +604,13 @@ object HdrColorPipeline {
         pixels: IntArray,
         sourcePeakNits: Float,
         computeGainmap: Boolean,
+        transferEncoding: HdrTransferEncoding = HdrTransferEncoding.HLG_1000_NITS,
     ): ToneMappedFrameData {
-        val scaleLut = buildBt2390ScaleLut(sourcePeakNits = sourcePeakNits)
+        val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
+        val scaleByCodeLut = buildBt2390ScaleLutFor10Bit(
+            sourcePeakNits = sourcePeakNits,
+            transferEncoding = transferEncoding,
+        )
         val sdrArgb = IntArray(width * height)
         val gmWidth = max(
             1,
@@ -372,15 +633,26 @@ object HdrColorPipeline {
             val gmRowOffset = gmY * gmWidth
             for (x in 0 until width) {
                 val packed = pixels[rowOffset + x]
-                val rNits = hlg10BitToNitsLut[packed and 0x3FF]
-                val gNits = hlg10BitToNitsLut[(packed ushr 10) and 0x3FF]
-                val bNits = hlg10BitToNitsLut[(packed ushr 20) and 0x3FF]
+                val rCode = packed and 0x3FF
+                val gCode = (packed ushr 10) and 0x3FF
+                val bCode = (packed ushr 20) and 0x3FF
+                val maxCode = max(
+                    rCode,
+                    max(
+                        gCode,
+                        bCode,
+                    ),
+                )
+                val rNits = nitsLut[rCode]
+                val gNits = nitsLut[gCode]
+                val bNits = nitsLut[bCode]
+                val scale = scaleByCodeLut[maxCode]
 
-                val argb = toneMapNitsToArgb(
+                val argb = toneMapMaxRgbNitsToArgb(
                     rNits = rNits,
                     gNits = gNits,
                     bNits = bNits,
-                    scaleLut = scaleLut,
+                    scale = scale,
                 )
                 sdrArgb[rowOffset + x] = argb
                 if (gmSums != null && gmCounts != null) {
@@ -392,7 +664,7 @@ object HdrColorPipeline {
                         rNits = rNits,
                         gNits = gNits,
                         bNits = bNits,
-                        scaleLut = scaleLut,
+                        scale = scale,
                         invLogMaxBoost = invLogMaxBoost,
                     )
                     gmCounts[gmIdx]++
@@ -427,8 +699,9 @@ object HdrColorPipeline {
         halfChannels: ShortArray,
         sourcePeakNits: Float,
         computeGainmap: Boolean,
+        transferEncoding: HdrTransferEncoding = HdrTransferEncoding.HLG_1000_NITS,
     ): ToneMappedFrameData {
-        val scaleLut = buildBt2390ScaleLut(sourcePeakNits = sourcePeakNits)
+        val scaleByPqLut = buildBt2390ScaleLutByPq(sourcePeakNits = sourcePeakNits)
         val sdrArgb = IntArray(width * height)
         val gmWidth = max(
             1,
@@ -451,21 +724,48 @@ object HdrColorPipeline {
             val gmRowOffset = gmY * gmWidth
             for (x in 0 until width) {
                 val base = (rowOffset + x) * 4
-                val rNits = hlgEotfToNits(
-                    hlg = LosslessPngEncoder.halfFloatToUnitFloat(halfChannels[base]),
+                val rSignal = LosslessPngEncoder.halfFloatToUnitFloat(halfChannels[base])
+                val gSignal = LosslessPngEncoder.halfFloatToUnitFloat(halfChannels[base + 1])
+                val bSignal = LosslessPngEncoder.halfFloatToUnitFloat(halfChannels[base + 2])
+                val rNits: Float
+                val gNits: Float
+                val bNits: Float
+                val maxPq: Float
+                if (transferEncoding == HdrTransferEncoding.PQ_10000_NITS) {
+                    rNits = pqEotfToNits(pq = rSignal)
+                    gNits = pqEotfToNits(pq = gSignal)
+                    bNits = pqEotfToNits(pq = bSignal)
+                    maxPq = max(
+                        rSignal,
+                        max(
+                            gSignal,
+                            bSignal,
+                        ),
+                    )
+                } else {
+                    rNits = hlgEotfToNits(hlg = rSignal)
+                    gNits = hlgEotfToNits(hlg = gSignal)
+                    bNits = hlgEotfToNits(hlg = bSignal)
+                    val maxNits = max(
+                        rNits,
+                        max(
+                            gNits,
+                            bNits,
+                        ),
+                    )
+                    maxPq = pqOetfFromNits(nits = maxNits)
+                }
+                val lutIdx = (maxPq * TONE_MAP_LUT_SIZE + 0.5f).toInt().coerceIn(
+                    minimumValue = 0,
+                    maximumValue = TONE_MAP_LUT_SIZE,
                 )
-                val gNits = hlgEotfToNits(
-                    hlg = LosslessPngEncoder.halfFloatToUnitFloat(halfChannels[base + 1]),
-                )
-                val bNits = hlgEotfToNits(
-                    hlg = LosslessPngEncoder.halfFloatToUnitFloat(halfChannels[base + 2]),
-                )
+                val scale = scaleByPqLut[lutIdx]
 
-                val argb = toneMapNitsToArgb(
+                val argb = toneMapMaxRgbNitsToArgb(
                     rNits = rNits,
                     gNits = gNits,
                     bNits = bNits,
-                    scaleLut = scaleLut,
+                    scale = scale,
                 )
                 sdrArgb[rowOffset + x] = argb
                 if (gmSums != null && gmCounts != null) {
@@ -477,7 +777,7 @@ object HdrColorPipeline {
                         rNits = rNits,
                         gNits = gNits,
                         bNits = bNits,
-                        scaleLut = scaleLut,
+                        scale = scale,
                         invLogMaxBoost = invLogMaxBoost,
                     )
                     gmCounts[gmIdx]++
@@ -506,12 +806,17 @@ object HdrColorPipeline {
         )
     }
 
-    /** Creates a madVR-grade BT.2390 SDR ARGB_8888 Bitmap from an extracted HLG HDR Bitmap. */
-    fun createCinemaSdrBitmap(hdrBitmap: Bitmap, sourcePeakNits: Float): Bitmap? {
+    /** Creates a madVR-grade BT.2390 SDR ARGB_8888 Bitmap from an extracted HDR Bitmap. */
+    fun createCinemaSdrBitmap(
+        hdrBitmap: Bitmap,
+        sourcePeakNits: Float,
+        transferEncoding: HdrTransferEncoding = HdrTransferEncoding.HLG_1000_NITS,
+    ): Bitmap? {
         val data = extractAndToneMap(
             hdrBitmap = hdrBitmap,
             sourcePeakNits = sourcePeakNits,
             computeGainmap = false,
+            transferEncoding = transferEncoding,
         ) ?: return null
         val sdr = Bitmap.createBitmap(
             hdrBitmap.width,
@@ -532,14 +837,19 @@ object HdrColorPipeline {
 
     /**
      * Creates a properly exposed Ultra HDR Bitmap (203-nit BT.2390 SDR base + ISO 21496-1 Gainmap)
-     * on Android 14+ from an extracted HLG HDR Bitmap.
+     * on Android 14+ from an extracted HDR Bitmap.
      */
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    fun createCinemaUltraHdrBitmap(hdrBitmap: Bitmap, sourcePeakNits: Float): Bitmap? {
+    fun createCinemaUltraHdrBitmap(
+        hdrBitmap: Bitmap,
+        sourcePeakNits: Float,
+        transferEncoding: HdrTransferEncoding = HdrTransferEncoding.HLG_1000_NITS,
+    ): Bitmap? {
         val data = extractAndToneMap(
             hdrBitmap = hdrBitmap,
             sourcePeakNits = sourcePeakNits,
             computeGainmap = true,
+            transferEncoding = transferEncoding,
         ) ?: return null
         val gmBytes = data.gainmapBytes ?: return null
 
@@ -602,6 +912,7 @@ object HdrColorPipeline {
         hdrBitmap: Bitmap,
         sourcePeakNits: Float,
         computeGainmap: Boolean,
+        transferEncoding: HdrTransferEncoding,
     ): ToneMappedFrameData? {
         val width = hdrBitmap.width
         val height = hdrBitmap.height
@@ -624,6 +935,7 @@ object HdrColorPipeline {
                     pixels = pixels,
                     sourcePeakNits = sourcePeakNits,
                     computeGainmap = computeGainmap,
+                    transferEncoding = transferEncoding,
                 )
             }
 
@@ -643,6 +955,7 @@ object HdrColorPipeline {
                     halfChannels = channels,
                     sourcePeakNits = sourcePeakNits,
                     computeGainmap = computeGainmap,
+                    transferEncoding = transferEncoding,
                 )
             }
 
@@ -650,20 +963,24 @@ object HdrColorPipeline {
         }
     }
 
-    private fun toneMapNitsToArgb(
+    private fun nitsLutFor(transferEncoding: HdrTransferEncoding): FloatArray =
+        when (transferEncoding) {
+            HdrTransferEncoding.PQ_10000_NITS -> pq10BitToNitsLut
+            HdrTransferEncoding.HLG_1000_NITS -> hlg10BitToNitsLut
+        }
+
+    internal fun ceilingNitsFor(transferEncoding: HdrTransferEncoding): Float =
+        when (transferEncoding) {
+            HdrTransferEncoding.PQ_10000_NITS -> PQ_MAX_NITS
+            HdrTransferEncoding.HLG_1000_NITS -> HLG_MAX_NITS
+        }
+
+    internal fun toneMapMaxRgbNitsToArgb(
         rNits: Float,
         gNits: Float,
         bNits: Float,
-        scaleLut: FloatArray,
+        scale: Float,
     ): Int {
-        val yNits = 0.2627f * rNits + 0.6780f * gNits + 0.0593f * bNits
-        val lutIdx = ((yNits / HLG_MAX_NITS) * TONE_MAP_LUT_SIZE)
-            .toInt()
-            .coerceIn(
-                minimumValue = 0,
-                maximumValue = TONE_MAP_LUT_SIZE,
-            )
-        val scale = scaleLut[lutIdx]
         val invTarget = scale / SDR_REFERENCE_WHITE_NITS
         val r2020 = rNits * invTarget
         val g2020 = gNits * invTarget
@@ -674,8 +991,9 @@ object HdrColorPipeline {
         var g709 = -0.1245505f * r2020 + 1.1328999f * g2020 - 0.0083494f * b2020
         var b709 = -0.0181508f * r2020 - 0.1005789f * g2020 + 1.1187297f * b2020
 
-        // Luminance-preserving gamut compression so saturated BT.2020 colors and bright
-        // highlights stay hue-accurate instead of hard-clipping individual channels.
+        // Luminance-preserving gamut compression onto the BT.709 gamut boundary. Because maxRGB
+        // BT.2390 already keeps all BT.2020 channels <= 1.0, bright saturated reds and flames keep
+        // their fiery hue instead of washing out to white.
         val y709 = (0.2126f * r709 + 0.7152f * g709 + 0.0722f * b709).coerceIn(
             minimumValue = 0f,
             maximumValue = 1f,
@@ -730,17 +1048,10 @@ object HdrColorPipeline {
         rNits: Float,
         gNits: Float,
         bNits: Float,
-        scaleLut: FloatArray,
+        scale: Float,
         invLogMaxBoost: Float,
     ): Float {
-        val yNits = 0.2627f * rNits + 0.6780f * gNits + 0.0593f * bNits
-        val lutIdx = ((yNits / HLG_MAX_NITS) * TONE_MAP_LUT_SIZE)
-            .toInt()
-            .coerceIn(
-                minimumValue = 0,
-                maximumValue = TONE_MAP_LUT_SIZE,
-            )
-        val invTarget = scaleLut[lutIdx] / SDR_REFERENCE_WHITE_NITS
+        val invTarget = scale / SDR_REFERENCE_WHITE_NITS
         val r2020 = rNits * invTarget
         val g2020 = gNits * invTarget
         val b2020 = bNits * invTarget

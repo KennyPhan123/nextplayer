@@ -272,8 +272,17 @@ class DolbyVisionBaseLayerExtractorsFactoryTest {
                 extractHdrFrames = true,
                 rewriteDolbyVisionToBaseLayer = true,
                 preferSoftwareDecoder = false,
+                usePqPassthrough = true,
             ),
             dv8Plan.first(),
+        )
+        assertTrue(
+            dv8Plan.any {
+                it.extractHdrFrames &&
+                    it.rewriteDolbyVisionToBaseLayer &&
+                    !it.preferSoftwareDecoder &&
+                    !it.usePqPassthrough
+            },
         )
         assertTrue(
             dv8Plan.any {
@@ -306,7 +315,7 @@ class DolbyVisionBaseLayerExtractorsFactoryTest {
             supportsHdrExtraction = true,
         )
         assertFalse(dv8NativeFirstPlan.first().rewriteDolbyVisionToBaseLayer)
-        assertTrue(dv8NativeFirstPlan[1].rewriteDolbyVisionToBaseLayer)
+        assertTrue(dv8NativeFirstPlan.any { it.rewriteDolbyVisionToBaseLayer })
 
         val dv5Plan = VideoFrameCapturer.buildExtractionPlan(
             isHdr = true,
