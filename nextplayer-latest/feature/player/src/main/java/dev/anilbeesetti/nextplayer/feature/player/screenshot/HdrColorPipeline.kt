@@ -27,12 +27,13 @@ enum class HdrTransferEncoding {
 
 /**
  * Cinema-grade HDR color conversion pipeline matching madVR / libplacebo `bt.2390` highlight
- * recovery and color preservation.
+ * recovery, color preservation, and smooth 8-bit output.
  *
  * Uses [PqEncodingGlEffect] to carry unclipped `0..10,000` nit PQ optical data out of Media3's
- * `FrameExtractor`, measures the actual per-frame highlight peak (99.98th percentile), and applies
- * ITU-R BT.2390 Hermite roll-off on `maxRGB` so 4,000-nit highlights (lasers, rocket flames, sun
- * glints) retain rich fire hues and highlight detail instead of clipping to flat white.
+ * `FrameExtractor`, measures the per-frame highlight peak (99.995th percentile), applies `maxRGB`
+ * ITU-R BT.2390 Hermite roll-off with C1-smooth highlight desaturation and soft BT.2020 -> BT.709
+ * gamut compression, and finishes with 8x8 Bayer ordered dithering to eliminate highlight and
+ * shadow banding in the final 8-bit lossless PNG.
  */
 object HdrColorPipeline {
     const val HLG_MAX_NITS = 1000.0f
@@ -53,10 +54,15 @@ object HdrColorPipeline {
     private const val PQ_C2 = (2413.0 / 4096.0) * 32.0
     private const val PQ_C3 = (2392.0 / 4096.0) * 32.0
 
-    private const val SRGB_LUT_SIZE = 4096
+    private const val SRGB_LUT_SIZE = 8192
     private const val TONE_MAP_LUT_SIZE = 4096
-    private const val DYNAMIC_PEAK_SAMPLE_STRIDE = 4
-    private const val DYNAMIC_PEAK_TAIL_DIVISOR = 5000
+    private const val DYNAMIC_PEAK_SAMPLE_STRIDE = 2
+    private const val DYNAMIC_PEAK_TAIL_DIVISOR = 20_000
+    private const val HIGHLIGHT_DESAT_START = 0.65f
+    private const val HIGHLIGHT_DESAT_STRENGTH = 0.35f
+    private const val HIGHLIGHT_WHITE_MIX = 0.75f
+    private const val GAMUT_LOWER_SOFT_THRESHOLD = 0.85f
+    private const val GAMUT_UPPER_SOFT_THRESHOLD = 0.82f
     private const val CTA861_STATIC_METADATA_SIZE = 25
     private const val CTA861_MAX_MASTERING_OFFSET = 17
     private const val CTA861_MAX_CLL_OFFSET = 21
@@ -78,17 +84,31 @@ object HdrColorPipeline {
         )
     }
 
-    private val linearToSrgbByteLut: IntArray = IntArray(SRGB_LUT_SIZE + 1) { i ->
+    private val linearToSrgbFloatLut: FloatArray = FloatArray(SRGB_LUT_SIZE + 1) { i ->
         val linear = i / SRGB_LUT_SIZE.toDouble()
         val srgb = if (linear <= 0.0031308) {
             linear * 12.92
         } else {
             1.055 * linear.pow(1.0 / 2.4) - 0.055
         }
-        (srgb * 255.0 + 0.5).toInt().coerceIn(
-            minimumValue = 0,
-            maximumValue = 255,
+        (srgb * 255.0).toFloat().coerceIn(
+            minimumValue = 0f,
+            maximumValue = 255f,
         )
+    }
+
+    /** Standard 8x8 Bayer ordered-dither threshold matrix normalized to `(0, 1)` with mean 0.5. */
+    internal val bayer8x8Lut: FloatArray = FloatArray(64) { index ->
+        val x = index and 7
+        val y = index ushr 3
+        val v = x xor y
+        val rank = ((v and 1) shl 5) or
+            ((y and 1) shl 4) or
+            (((v ushr 1) and 1) shl 3) or
+            (((y ushr 1) and 1) shl 2) or
+            (((v ushr 2) and 1) shl 1) or
+            ((y ushr 2) and 1)
+        (rank + 0.5f) / 64.0f
     }
 
     /** Exact inverse of Media3's hlgOetfSingleChannel, returning optical linear nits [0..1000]. */
@@ -231,6 +251,21 @@ object HdrColorPipeline {
     }
 
     /**
+     * C1-smooth hyperbolic gamut knee: leaves in-gamut distances `<= threshold` 100% untouched and
+     * smoothly compresses out-of-gamut excursions asymptotically toward `1.0` with slope 1 at
+     * [threshold], eliminating visible contour ridges at the BT.709 gamut boundary.
+     */
+    internal fun softCompressGamutDistance(
+        distance: Float,
+        threshold: Float,
+    ): Float {
+        if (distance <= threshold) return distance
+        val headroom = 1.0f - threshold
+        val excess = distance - threshold
+        return threshold + headroom * (excess / (excess + headroom))
+    }
+
+    /**
      * Builds a 1024-entry perceptual BT.2390 scale LUT indexed directly by the 10-bit `maxRGB`
      * code (`0..1023`), eliminating shadow quantization error across the full 0-10,000 nit range.
      */
@@ -296,15 +331,15 @@ object HdrColorPipeline {
             totalSamples / DYNAMIC_PEAK_TAIL_DIVISOR,
         )
         var cumulative = 0
-        var p9998Bin = 0
+        var peakBin = 0
         for (bin in 1023 downTo 0) {
             cumulative += histogram10Bit[bin]
             if (cumulative >= tailThreshold) {
-                p9998Bin = bin
+                peakBin = bin
                 break
             }
         }
-        val measuredNits = nitsLut[p9998Bin]
+        val measuredNits = nitsLut[peakBin]
         return if (measuredNits <= 0f) {
             fallbackPeakNits.coerceIn(
                 minimumValue = MIN_DYNAMIC_PEAK_NITS,
@@ -320,11 +355,9 @@ object HdrColorPipeline {
 
     /**
      * Streams a high-bit-depth HDR [Bitmap] (`RGBA_1010102` or `RGBA_F16`) directly through our
-     * dynamic-peak `maxRGB` BT.2390 203-nit tone-mapper into a lossless 8-bit RGB PNG one scanline
-     * at a time.
-     *
-     * Copies raw pixels into an off-heap direct [ByteBuffer] and processes a single row (~15-30 KB)
-     * at a time on the Java heap, avoiding OOM on 4K multi-track Blu-ray REMUXes.
+     * dynamic-peak `maxRGB` BT.2390 203-nit tone-mapper with smooth highlight desaturation, soft
+     * gamut compression, and 8x8 Bayer dithering into a lossless 8-bit RGB PNG one scanline at a
+     * time (~90 KB peak Java heap even for 4K frames).
      */
     fun encodeHdrBitmapToSdrRgb8Png(
         hdrBitmap: Bitmap,
@@ -366,11 +399,12 @@ object HdrColorPipeline {
                     height = height,
                     compressionLevel = compressionLevel,
                     output = output,
-                ) { _, rowRgb ->
+                ) { y, rowRgb ->
                     intBuf.get(rowPacked)
                     toneMapRgba1010102RowToRgb8(
                         packedRow = rowPacked,
                         width = width,
+                        rowY = y,
                         nitsLut = nitsLut,
                         scaleByCodeLut = scaleByCodeLut,
                         outRgb = rowRgb,
@@ -403,11 +437,12 @@ object HdrColorPipeline {
                     height = height,
                     compressionLevel = compressionLevel,
                     output = output,
-                ) { _, rowRgb ->
+                ) { y, rowRgb ->
                     shortBuf.get(rowHalf)
                     toneMapRgbaF16RowToRgb8(
                         halfRow = rowHalf,
                         width = width,
+                        rowY = y,
                         transferEncoding = transferEncoding,
                         scaleByPqLut = scaleByPqLut,
                         outRgb = rowRgb,
@@ -505,10 +540,12 @@ object HdrColorPipeline {
     internal fun toneMapRgba1010102RowToRgb8(
         packedRow: IntArray,
         width: Int,
+        rowY: Int,
         nitsLut: FloatArray,
         scaleByCodeLut: FloatArray,
         outRgb: ByteArray,
     ) {
+        val bayerRowBase = (rowY and 7) shl 3
         var outIdx = 0
         for (x in 0 until width) {
             val packed = packedRow[x]
@@ -527,6 +564,7 @@ object HdrColorPipeline {
                 gNits = nitsLut[gCode],
                 bNits = nitsLut[bCode],
                 scale = scaleByCodeLut[maxCode],
+                ditherOffset = bayer8x8Lut[bayerRowBase or (x and 7)],
             )
             outRgb[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
             outRgb[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
@@ -537,10 +575,12 @@ object HdrColorPipeline {
     internal fun toneMapRgbaF16RowToRgb8(
         halfRow: ShortArray,
         width: Int,
+        rowY: Int,
         transferEncoding: HdrTransferEncoding,
         scaleByPqLut: FloatArray,
         outRgb: ByteArray,
     ) {
+        val bayerRowBase = (rowY and 7) shl 3
         var outIdx = 0
         for (x in 0 until width) {
             val base = x * 4
@@ -584,6 +624,7 @@ object HdrColorPipeline {
                 gNits = gNits,
                 bNits = bNits,
                 scale = scaleByPqLut[lutIdx],
+                ditherOffset = bayer8x8Lut[bayerRowBase or (x and 7)],
             )
             outRgb[outIdx++] = ((argb ushr 16) and 0xFF).toByte()
             outRgb[outIdx++] = ((argb ushr 8) and 0xFF).toByte()
@@ -626,6 +667,7 @@ object HdrColorPipeline {
 
         for (y in 0 until height) {
             val rowOffset = y * width
+            val bayerRowBase = (y and 7) shl 3
             val gmY = min(
                 y / GAINMAP_SCALE_FACTOR,
                 gmHeight - 1,
@@ -653,6 +695,7 @@ object HdrColorPipeline {
                     gNits = gNits,
                     bNits = bNits,
                     scale = scale,
+                    ditherOffset = bayer8x8Lut[bayerRowBase or (x and 7)],
                 )
                 sdrArgb[rowOffset + x] = argb
                 if (gmSums != null && gmCounts != null) {
@@ -717,6 +760,7 @@ object HdrColorPipeline {
 
         for (y in 0 until height) {
             val rowOffset = y * width
+            val bayerRowBase = (y and 7) shl 3
             val gmY = min(
                 y / GAINMAP_SCALE_FACTOR,
                 gmHeight - 1,
@@ -766,6 +810,7 @@ object HdrColorPipeline {
                     gNits = gNits,
                     bNits = bNits,
                     scale = scale,
+                    ditherOffset = bayer8x8Lut[bayerRowBase or (x and 7)],
                 )
                 sdrArgb[rowOffset + x] = argb
                 if (gmSums != null && gmCounts != null) {
@@ -975,25 +1020,81 @@ object HdrColorPipeline {
             HdrTransferEncoding.HLG_1000_NITS -> HLG_MAX_NITS
         }
 
+    internal fun quantizeLinearToSrgbByte(
+        linear: Float,
+        ditherOffset: Float,
+    ): Int {
+        val clamped = linear.coerceIn(
+            minimumValue = 0f,
+            maximumValue = 1f,
+        )
+        val pos = clamped * SRGB_LUT_SIZE
+        val idx = pos.toInt()
+        val srgbFloat = if (idx >= SRGB_LUT_SIZE) {
+            255f
+        } else {
+            val frac = pos - idx
+            val lo = linearToSrgbFloatLut[idx]
+            lo + (linearToSrgbFloatLut[idx + 1] - lo) * frac
+        }
+        return (srgbFloat + ditherOffset).toInt().coerceIn(
+            minimumValue = 0,
+            maximumValue = 255,
+        )
+    }
+
     internal fun toneMapMaxRgbNitsToArgb(
         rNits: Float,
         gNits: Float,
         bNits: Float,
         scale: Float,
+        ditherOffset: Float = 0.5f,
     ): Int {
         val invTarget = scale / SDR_REFERENCE_WHITE_NITS
-        val r2020 = rNits * invTarget
-        val g2020 = gNits * invTarget
-        val b2020 = bNits * invTarget
+        var r2020 = rNits * invTarget
+        var g2020 = gNits * invTarget
+        var b2020 = bNits * invTarget
+
+        // C1-smooth highlight desaturation (madVR / libplacebo style): untouched when scale == 1
+        // or below HIGHLIGHT_DESAT_START, gently pulls intense compressed highlights toward bright
+        // achromatic white so glowing eyes, LEDs, and flame cores transition smoothly without
+        // exposing 4:2:0 chroma artifacts.
+        val compression = (1.0f - scale).coerceIn(
+            minimumValue = 0f,
+            maximumValue = 1f,
+        )
+        if (compression > 0f) {
+            val max2020 = max(
+                r2020,
+                max(
+                    g2020,
+                    b2020,
+                ),
+            )
+            if (max2020 > HIGHLIGHT_DESAT_START) {
+                val u = (
+                    (max2020 - HIGHLIGHT_DESAT_START) / (1.0f - HIGHLIGHT_DESAT_START)
+                    ).coerceIn(
+                    minimumValue = 0f,
+                    maximumValue = 1f,
+                )
+                val smooth = u * u * (3.0f - 2.0f * u)
+                val desat = HIGHLIGHT_DESAT_STRENGTH * smooth * compression
+                val y2020 = 0.2627f * r2020 + 0.6780f * g2020 + 0.0593f * b2020
+                val whiteTarget = y2020 + HIGHLIGHT_WHITE_MIX * (max2020 - y2020)
+                r2020 += desat * (whiteTarget - r2020)
+                g2020 += desat * (whiteTarget - g2020)
+                b2020 += desat * (whiteTarget - b2020)
+            }
+        }
 
         // Exact ITU-R BT.2087 BT.2020 linear RGB -> BT.709 / sRGB linear RGB matrix.
         var r709 = 1.6604910f * r2020 - 0.5876411f * g2020 - 0.0728499f * b2020
         var g709 = -0.1245505f * r2020 + 1.1328999f * g2020 - 0.0083494f * b2020
         var b709 = -0.0181508f * r2020 - 0.1005789f * g2020 + 1.1187297f * b2020
 
-        // Luminance-preserving gamut compression onto the BT.709 gamut boundary. Because maxRGB
-        // BT.2390 already keeps all BT.2020 channels <= 1.0, bright saturated reds and flames keep
-        // their fiery hue instead of washing out to white.
+        // C1-smooth soft gamut compression onto the BT.709 boundary, preventing hard contour
+        // kinks around saturated flames, lasers, and bright blue lights.
         val y709 = (0.2126f * r709 + 0.7152f * g709 + 0.0722f * b709).coerceIn(
             minimumValue = 0f,
             maximumValue = 1f,
@@ -1005,11 +1106,18 @@ object HdrColorPipeline {
                 b709,
             ),
         )
-        if (minC < 0f && y709 > minC) {
-            val t = y709 / (y709 - minC)
-            r709 = y709 + (r709 - y709) * t
-            g709 = y709 + (g709 - y709) * t
-            b709 = y709 + (b709 - y709) * t
+        if (y709 > 1e-6f && minC < y709) {
+            val lowerDist = (y709 - minC) / y709
+            if (lowerDist > GAMUT_LOWER_SOFT_THRESHOLD) {
+                val compressed = softCompressGamutDistance(
+                    distance = lowerDist,
+                    threshold = GAMUT_LOWER_SOFT_THRESHOLD,
+                )
+                val factor = compressed / lowerDist
+                r709 = y709 + (r709 - y709) * factor
+                g709 = y709 + (g709 - y709) * factor
+                b709 = y709 + (b709 - y709) * factor
+            }
         }
         val maxC = max(
             r709,
@@ -1018,29 +1126,32 @@ object HdrColorPipeline {
                 b709,
             ),
         )
-        if (maxC > 1f && maxC > y709) {
-            val t = (1f - y709) / (maxC - y709)
-            r709 = y709 + (r709 - y709) * t
-            g709 = y709 + (g709 - y709) * t
-            b709 = y709 + (b709 - y709) * t
+        if (y709 < 1.0f - 1e-6f && maxC > y709) {
+            val upperDist = (maxC - y709) / (1.0f - y709)
+            if (upperDist > GAMUT_UPPER_SOFT_THRESHOLD) {
+                val compressed = softCompressGamutDistance(
+                    distance = upperDist,
+                    threshold = GAMUT_UPPER_SOFT_THRESHOLD,
+                )
+                val factor = compressed / upperDist
+                r709 = y709 + (r709 - y709) * factor
+                g709 = y709 + (g709 - y709) * factor
+                b709 = y709 + (b709 - y709) * factor
+            }
         }
 
-        val rLin = r709.coerceIn(
-            minimumValue = 0f,
-            maximumValue = 1f,
+        val rByte = quantizeLinearToSrgbByte(
+            linear = r709,
+            ditherOffset = ditherOffset,
         )
-        val gLin = g709.coerceIn(
-            minimumValue = 0f,
-            maximumValue = 1f,
+        val gByte = quantizeLinearToSrgbByte(
+            linear = g709,
+            ditherOffset = ditherOffset,
         )
-        val bLin = b709.coerceIn(
-            minimumValue = 0f,
-            maximumValue = 1f,
+        val bByte = quantizeLinearToSrgbByte(
+            linear = b709,
+            ditherOffset = ditherOffset,
         )
-
-        val rByte = linearToSrgbByteLut[(rLin * SRGB_LUT_SIZE + 0.5f).toInt()]
-        val gByte = linearToSrgbByteLut[(gLin * SRGB_LUT_SIZE + 0.5f).toInt()]
-        val bByte = linearToSrgbByteLut[(bLin * SRGB_LUT_SIZE + 0.5f).toInt()]
         return (0xFF shl 24) or (rByte shl 16) or (gByte shl 8) or bByte
     }
 

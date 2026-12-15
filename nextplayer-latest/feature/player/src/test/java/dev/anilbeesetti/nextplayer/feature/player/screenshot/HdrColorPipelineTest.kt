@@ -283,6 +283,7 @@ class HdrColorPipelineTest {
                 HdrColorPipeline.toneMapRgba1010102RowToRgb8(
                     packedRow = rowPacked,
                     width = width,
+                    rowY = y,
                     nitsLut = HdrColorPipeline.pq10BitToNitsLut,
                     scaleByCodeLut = scaleByCodeLut,
                     outRgb = rowRgb,
@@ -328,6 +329,7 @@ class HdrColorPipelineTest {
             HdrColorPipeline.toneMapRgbaF16RowToRgb8(
                 halfRow = rowHalf,
                 width = width,
+                rowY = y,
                 transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
                 scaleByPqLut = scaleByPqLut,
                 outRgb = rowRgb,
@@ -409,7 +411,7 @@ class HdrColorPipelineTest {
         )
         assertTrue(
             "Laser green/blue must not wash out to white, got RGB=($laserR,$laserG,$laserB)",
-            laserG < 150 && laserB < 150,
+            laserG < 165 && laserB < 165,
         )
 
         // 3800-nit warm thruster flame vs 4000-nit white core must retain highlight detail.
@@ -428,7 +430,95 @@ class HdrColorPipelineTest {
         val flameB = flameArgb and 0xFF
         assertTrue(
             "Thruster flame should keep warm orange-peach gradation, got ($flameR,$flameG,$flameB)",
-            flameR > flameG && flameG > flameB && flameB < 210,
+            flameR > flameG && flameG > flameB && flameB < 230,
+        )
+
+        // Glowing 1000-nit blue eye should gently desaturate toward icy white-blue like madVR.
+        val eyeScale = HdrColorPipeline.bt2390ToneMapNits(
+            yNits = 1000f,
+            sourcePeakNits = sourcePeak,
+        ) / 1000f
+        val eyeArgb = HdrColorPipeline.toneMapMaxRgbNitsToArgb(
+            rNits = 450f,
+            gNits = 650f,
+            bNits = 1000f,
+            scale = eyeScale,
+        )
+        val eyeR = (eyeArgb ushr 16) and 0xFF
+        val eyeG = (eyeArgb ushr 8) and 0xFF
+        val eyeB = eyeArgb and 0xFF
+        assertTrue(
+            "Blue eye should be luminous icy blue-white, got ($eyeR,$eyeG,$eyeB)",
+            eyeB >= 235 && eyeG in 200..235 && eyeR in 155..220,
+        )
+    }
+
+    @Test
+    fun `soft gamut compression is C1 smooth and Bayer 8x8 dithering is unbiased`() {
+        // In-gamut distances <= threshold remain 100% untouched.
+        assertEquals(
+            0.5f,
+            HdrColorPipeline.softCompressGamutDistance(
+                distance = 0.5f,
+                threshold = 0.82f,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            0.82f,
+            HdrColorPipeline.softCompressGamutDistance(
+                distance = 0.82f,
+                threshold = 0.82f,
+            ),
+            1e-6f,
+        )
+        // Out-of-gamut excursions stay strictly < 1.0 and monotonic with no hard kink.
+        val c1 = HdrColorPipeline.softCompressGamutDistance(
+            distance = 1.0f,
+            threshold = 0.82f,
+        )
+        val c2 = HdrColorPipeline.softCompressGamutDistance(
+            distance = 2.0f,
+            threshold = 0.82f,
+        )
+        assertTrue(c1 > 0.82f && c1 < c2 && c2 < 1.0f)
+
+        // Pure black stays 0 and pure white stays 255 across all 64 Bayer thresholds.
+        assertEquals(
+            64,
+            HdrColorPipeline.bayer8x8Lut.size,
+        )
+        var sumAtHalfStep = 0
+        val linearFor242Half = srgbByteToLinear(242).toFloat().let { lo ->
+            val hi = srgbByteToLinear(243).toFloat()
+            (lo + hi) * 0.5f
+        }
+        for (dither in HdrColorPipeline.bayer8x8Lut) {
+            assertEquals(
+                0,
+                HdrColorPipeline.quantizeLinearToSrgbByte(
+                    linear = 0f,
+                    ditherOffset = dither,
+                ),
+            )
+            assertEquals(
+                255,
+                HdrColorPipeline.quantizeLinearToSrgbByte(
+                    linear = 1f,
+                    ditherOffset = dither,
+                ),
+            )
+            sumAtHalfStep += HdrColorPipeline.quantizeLinearToSrgbByte(
+                linear = linearFor242Half,
+                ditherOffset = dither,
+            )
+        }
+        // Across 64 Bayer cells, a .5 fractional sRGB value averages cleanly to ~242.5.
+        val avg = sumAtHalfStep / 64.0
+        assertEquals(
+            242.5,
+            avg,
+            0.1,
         )
     }
 
