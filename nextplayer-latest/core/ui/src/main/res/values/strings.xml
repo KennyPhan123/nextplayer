@@ -563,6 +563,8 @@
     <string name="next_frame">Next frame</string>
     <string name="capture_screenshot">Capture screenshot</string>
     <string name="capturing_screenshot">Capturing original frame…</string>
+    <string name="screenshot_queued">Queued screenshot (%1$d)…</string>
+    <string name="screenshot_saving_queue">Saving %1$d…</string>
     <string name="screenshot_saved">Saved: %1$s</string>
     <string name="screenshot_failed">Failed to capture screenshot: %1$s</string>
     <string name="screenshot_png_compression">PNG compression</string>

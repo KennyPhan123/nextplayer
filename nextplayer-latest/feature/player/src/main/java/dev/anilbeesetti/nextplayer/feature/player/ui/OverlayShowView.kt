@@ -10,6 +10,7 @@ import androidx.media3.extractor.metadata.Chapter
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.model.VideoContentScale
 import dev.anilbeesetti.nextplayer.feature.player.extensions.noRippleClickable
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 
@@ -26,6 +27,7 @@ fun BoxScope.OverlayShowView(
     centerMixLevelDb: Int = PlayerPreferences.DEFAULT_CENTER_MIX_LEVEL_DB,
     subtitlePinToVideo: Boolean = true,
     screenshotPngCompression: Int = PlayerPreferences.DEFAULT_SCREENSHOT_PNG_COMPRESSION,
+    screenshotQueueState: ScreenshotQueueState = ScreenshotQueueState(),
     chapters: List<Chapter>,
     currentChapterIndex: Int,
     onChapterSelected: (Chapter) -> Unit,
@@ -116,6 +118,7 @@ fun BoxScope.OverlayShowView(
         show = overlayView == OverlayView.FRAME_NAVIGATION,
         player = player,
         pngCompressionLevel = screenshotPngCompression,
+        screenshotQueueState = screenshotQueueState,
         onPngCompressionLevelChanged = onScreenshotPngCompressionChanged,
         onDismiss = onDismiss,
     )

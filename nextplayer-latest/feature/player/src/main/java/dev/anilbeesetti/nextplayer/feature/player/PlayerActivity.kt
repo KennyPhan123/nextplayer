@@ -36,6 +36,7 @@ import dev.anilbeesetti.nextplayer.feature.player.extensions.uriToSubtitleConfig
 import dev.anilbeesetti.nextplayer.feature.player.service.addAudioTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.addSubtitleTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.decoderServiceState
+import dev.anilbeesetti.nextplayer.feature.player.service.screenshotQueueState
 import dev.anilbeesetti.nextplayer.feature.player.service.setAudioDecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.service.setVideoDecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.service.stopPlayerSession
@@ -136,6 +137,9 @@ class PlayerActivity : ComponentActivity() {
                     viewModel.onAction(
                         PlayerAction.UpdateDecoderServiceState(extras.decoderServiceState()),
                     )
+                    viewModel.onAction(
+                        PlayerAction.UpdateScreenshotQueueState(extras.screenshotQueueState()),
+                    )
                 },
             )
             LaunchedEffect(key1 = player) {
@@ -144,6 +148,11 @@ class PlayerActivity : ComponentActivity() {
                 viewModel.onAction(
                     PlayerAction.UpdateDecoderServiceState(
                         player.sessionExtras.decoderServiceState(),
+                    ),
+                )
+                viewModel.onAction(
+                    PlayerAction.UpdateScreenshotQueueState(
+                        player.sessionExtras.screenshotQueueState(),
                     ),
                 )
                 player.addListener(playbackStateListener)

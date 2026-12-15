@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,7 +27,6 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -62,6 +60,7 @@ import androidx.media3.session.MediaController
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import dev.anilbeesetti.nextplayer.feature.player.service.captureOriginalFrame
 import dev.anilbeesetti.nextplayer.feature.player.service.getFrameInfo
 import dev.anilbeesetti.nextplayer.feature.player.service.setFrameNavMode
@@ -80,6 +79,7 @@ fun BoxScope.FrameNavigationView(
     onPngCompressionLevelChanged: (Int) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    screenshotQueueState: ScreenshotQueueState = ScreenshotQueueState(),
 ) {
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
@@ -89,10 +89,24 @@ fun BoxScope.FrameNavigationView(
     var frameInfo by remember { mutableStateOf(value = FrameInfo()) }
     var isPlaying by remember { mutableStateOf(value = player.isPlaying) }
     var isStepping by remember { mutableStateOf(value = false) }
-    var isCapturing by remember { mutableStateOf(value = false) }
     var isScrubbing by remember { mutableStateOf(value = false) }
     var sliderFraction by remember { mutableFloatStateOf(value = 0f) }
     var lastCaptureError by remember { mutableStateOf<String?>(value = null) }
+    var lastObservedCompletedId by remember {
+        mutableStateOf(value = screenshotQueueState.lastCompletedId)
+    }
+
+    LaunchedEffect(screenshotQueueState.lastCompletedId) {
+        val completedId = screenshotQueueState.lastCompletedId
+        if (completedId > lastObservedCompletedId) {
+            lastObservedCompletedId = completedId
+            if (!screenshotQueueState.lastSuccess) {
+                lastCaptureError = screenshotQueueState.lastErrorMessage
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Unknown error"
+            }
+        }
+    }
 
     DisposableEffect(
         key1 = show,
@@ -196,7 +210,25 @@ fun BoxScope.FrameNavigationView(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        if (frameInfo.width > 0 && frameInfo.height > 0) {
+                        if (screenshotQueueState.pendingCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.screenshot_saving_queue,
+                                        screenshotQueueState.pendingCount,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(
+                                        horizontal = 8.dp,
+                                        vertical = 2.dp,
+                                    ),
+                                )
+                            }
+                        } else if (frameInfo.width > 0 && frameInfo.height > 0) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -377,7 +409,7 @@ fun BoxScope.FrameNavigationView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalIconButton(
-                            enabled = !isStepping && !isCapturing,
+                            enabled = !isStepping,
                             onClick = {
                                 val controller = player as? MediaController
                                     ?: return@FilledTonalIconButton
@@ -399,7 +431,7 @@ fun BoxScope.FrameNavigationView(
                         }
 
                         FilledTonalIconButton(
-                            enabled = !isStepping && !isCapturing,
+                            enabled = !isStepping,
                             onClick = {
                                 if (player.isPlaying) {
                                     player.pause()
@@ -421,7 +453,7 @@ fun BoxScope.FrameNavigationView(
                         }
 
                         FilledTonalIconButton(
-                            enabled = !isStepping && !isCapturing,
+                            enabled = !isStepping,
                             onClick = {
                                 val controller = player as? MediaController
                                     ?: return@FilledTonalIconButton
@@ -443,57 +475,41 @@ fun BoxScope.FrameNavigationView(
                         }
 
                         FilledIconButton(
-                            enabled = !isStepping && !isCapturing,
+                            enabled = !isStepping,
                             onClick = {
                                 val controller = player as? MediaController
                                     ?: return@FilledIconButton
+                                hapticFeedback.performHapticFeedback(
+                                    HapticFeedbackType.LongPress,
+                                )
                                 scope.launch {
-                                    isCapturing = true
                                     lastCaptureError = null
-                                    try {
-                                        val result = controller.captureOriginalFrame(
-                                            pngCompressionLevel = pngCompressionLevel,
-                                        )
-                                        val message = if (result.success) {
-                                            context.getString(
-                                                R.string.screenshot_saved,
-                                                result.formatLabel ?: result.fileName.orEmpty(),
-                                            )
-                                        } else {
-                                            val detail = result.errorMessage
-                                                ?.takeIf { it.isNotBlank() }
-                                                ?: "Unknown error"
-                                            lastCaptureError = detail
+                                    val enqueueResult = controller.captureOriginalFrame(
+                                        pngCompressionLevel = pngCompressionLevel,
+                                    )
+                                    if (!enqueueResult.accepted) {
+                                        val detail = enqueueResult.errorMessage
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "Unknown error"
+                                        lastCaptureError = detail
+                                        Toast.makeText(
+                                            context,
                                             context.getString(
                                                 R.string.screenshot_failed,
                                                 detail,
-                                            )
-                                        }
-                                        Toast.makeText(
-                                            context,
-                                            message,
+                                            ),
                                             Toast.LENGTH_LONG,
                                         ).show()
-                                    } finally {
-                                        isCapturing = false
                                     }
                                 }
                             },
                         ) {
-                            if (isCapturing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.PhotoCamera,
-                                    contentDescription = stringResource(
-                                        R.string.capture_screenshot,
-                                    ),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = stringResource(
+                                    R.string.capture_screenshot,
+                                ),
+                            )
                         }
                     }
                 }

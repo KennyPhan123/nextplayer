@@ -12,6 +12,7 @@ import dev.anilbeesetti.nextplayer.core.model.Video
 import dev.anilbeesetti.nextplayer.core.model.VideoContentScale
 import dev.anilbeesetti.nextplayer.core.ui.base.MviViewModel
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
 import dev.anilbeesetti.nextplayer.feature.player.state.VideoZoomEvent
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
@@ -74,6 +75,10 @@ class PlayerViewModel(
 
             is PlayerAction.UpdateDecoderServiceState -> stateInternal.update {
                 it.copy(decoderServiceState = action.state)
+            }
+
+            is PlayerAction.UpdateScreenshotQueueState -> stateInternal.update {
+                it.copy(screenshotQueueState = action.state)
             }
 
             is PlayerAction.UpdatePlayWhenReady -> stateInternal.update {
@@ -263,6 +268,7 @@ data class PlayerUiState(
     val playerPreferences: PlayerPreferences = PlayerPreferences(),
     val playWhenReady: Boolean = true,
     val decoderServiceState: DecoderServiceState = DecoderServiceState(),
+    val screenshotQueueState: ScreenshotQueueState = ScreenshotQueueState(),
 )
 
 sealed interface PlayerAction {
@@ -274,6 +280,7 @@ sealed interface PlayerAction {
     data class SetAudioDecoderMode(val mode: DecoderMode) : PlayerAction
     data object TryDecoderFallback : PlayerAction
     data class UpdateDecoderServiceState(val state: DecoderServiceState) : PlayerAction
+    data class UpdateScreenshotQueueState(val state: ScreenshotQueueState) : PlayerAction
     data class UpdatePlayWhenReady(val playWhenReady: Boolean) : PlayerAction
     data class UpdatePlayerBrightness(val value: Float) : PlayerAction
     data class SetLoopMode(val loopMode: LoopMode) : PlayerAction

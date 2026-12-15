@@ -9,8 +9,9 @@ import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryStatus
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
-import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameCaptureResult
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotEnqueueResult
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import kotlinx.coroutines.guava.await
 
@@ -71,10 +72,14 @@ enum class CustomCommands(val customAction: String) {
         const val FRAME_HEIGHT_KEY = "frame_height"
         const val FRAME_IS_HDR_KEY = "frame_is_hdr"
         const val SCREENSHOT_PNG_COMPRESSION_KEY = "screenshot_png_compression"
-        const val CAPTURE_SUCCESS_KEY = "capture_success"
-        const val CAPTURE_FILE_NAME_KEY = "capture_file_name"
-        const val CAPTURE_FORMAT_LABEL_KEY = "capture_format_label"
+        const val CAPTURE_ACCEPTED_KEY = "capture_accepted"
+        const val CAPTURE_REQUEST_ID_KEY = "capture_request_id"
+        const val CAPTURE_PENDING_COUNT_KEY = "capture_pending_count"
         const val CAPTURE_ERROR_MESSAGE_KEY = "capture_error_message"
+        const val SCREENSHOT_PENDING_COUNT_KEY = "screenshot_pending_count"
+        const val SCREENSHOT_LAST_COMPLETED_ID_KEY = "screenshot_last_completed_id"
+        const val SCREENSHOT_LAST_SUCCESS_KEY = "screenshot_last_success"
+        const val SCREENSHOT_LAST_ERROR_MESSAGE_KEY = "screenshot_last_error_message"
     }
 }
 
@@ -330,9 +335,25 @@ suspend fun MediaController.stepFrame(direction: Int): FrameInfo {
     return result.extras.toFrameInfo()
 }
 
+internal fun Bundle.screenshotQueueState(): ScreenshotQueueState = ScreenshotQueueState(
+    pendingCount = getInt(
+        CustomCommands.SCREENSHOT_PENDING_COUNT_KEY,
+        0,
+    ),
+    lastCompletedId = getLong(
+        CustomCommands.SCREENSHOT_LAST_COMPLETED_ID_KEY,
+        0L,
+    ),
+    lastSuccess = getBoolean(
+        CustomCommands.SCREENSHOT_LAST_SUCCESS_KEY,
+        true,
+    ),
+    lastErrorMessage = getString(CustomCommands.SCREENSHOT_LAST_ERROR_MESSAGE_KEY),
+)
+
 suspend fun MediaController.captureOriginalFrame(
     pngCompressionLevel: Int,
-): FrameCaptureResult {
+): ScreenshotEnqueueResult {
     val args = Bundle().apply {
         putInt(
             CustomCommands.SCREENSHOT_PNG_COMPRESSION_KEY,
@@ -344,28 +365,26 @@ suspend fun MediaController.captureOriginalFrame(
         args,
     ).await()
     val extras = result.extras
-    val success = extras.getBoolean(
-        CustomCommands.CAPTURE_SUCCESS_KEY,
+    val accepted = extras.getBoolean(
+        CustomCommands.CAPTURE_ACCEPTED_KEY,
         false,
     )
     val rawError = extras.getString(CustomCommands.CAPTURE_ERROR_MESSAGE_KEY)
-    val errorMessage = if (success) {
-        rawError
+    val errorMessage = if (accepted) {
+        null
     } else {
         rawError?.takeIf { it.isNotBlank() } ?: "Session error (code=${result.resultCode})"
     }
-    return FrameCaptureResult(
-        success = success,
-        fileName = extras.getString(CustomCommands.CAPTURE_FILE_NAME_KEY),
-        width = extras.getInt(
-            CustomCommands.FRAME_WIDTH_KEY,
+    return ScreenshotEnqueueResult(
+        accepted = accepted,
+        requestId = extras.getLong(
+            CustomCommands.CAPTURE_REQUEST_ID_KEY,
+            0L,
+        ),
+        pendingCount = extras.getInt(
+            CustomCommands.CAPTURE_PENDING_COUNT_KEY,
             0,
         ),
-        height = extras.getInt(
-            CustomCommands.FRAME_HEIGHT_KEY,
-            0,
-        ),
-        formatLabel = extras.getString(CustomCommands.CAPTURE_FORMAT_LABEL_KEY),
         errorMessage = errorMessage,
     )
 }

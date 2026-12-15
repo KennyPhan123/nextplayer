@@ -6,6 +6,7 @@ import dev.anilbeesetti.nextplayer.core.data.repository.fake.FakePreferencesRepo
 import dev.anilbeesetti.nextplayer.core.domain.GetSortedPlaylistUseCase
 import dev.anilbeesetti.nextplayer.core.domain.GetSortedVideosUseCase
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -178,6 +179,17 @@ class PlayerViewModelTest {
         assertEquals(
             0,
             preferences.playerPreferences.value.screenshotPngCompression,
+        )
+
+        val queueState = ScreenshotQueueState(
+            pendingCount = 2,
+            lastCompletedId = 3L,
+            lastSuccess = true,
+        )
+        viewModel.onAction(PlayerAction.UpdateScreenshotQueueState(state = queueState))
+        assertEquals(
+            queueState,
+            viewModel.state.value.screenshotQueueState,
         )
     }
 }

@@ -60,19 +60,19 @@ class VideoFrameCapturer(
         val toRecycle = synchronized(cacheLock) {
             frameCacheEnabled = enabled
             if (!enabled) {
-                cachedFrame.also { cachedFrame = null }
+                evictCachedFrameLocked()
             } else {
                 null
             }
         }
-        recycleSafely(bitmap = toRecycle?.bitmap)
+        recycleSafely(bitmap = toRecycle)
     }
 
     fun clearFrameCache() {
         val toRecycle = synchronized(cacheLock) {
-            cachedFrame.also { cachedFrame = null }
+            evictCachedFrameLocked()
         }
-        recycleSafely(bitmap = toRecycle?.bitmap)
+        recycleSafely(bitmap = toRecycle)
     }
 
     fun release() {
@@ -163,7 +163,7 @@ class VideoFrameCapturer(
                     success = false,
                     errorMessage = outcome.errorMessage ?: "Could not extract video frame",
                 )
-                val cached = storeCachedFrameIfEnabled(
+                val cachedEntry = storeCachedFrameIfEnabled(
                     mediaId = mediaItem.mediaId,
                     uriString = uriString,
                     positionMs = safePositionMs,
@@ -175,7 +175,7 @@ class VideoFrameCapturer(
                     bitmap = fresh.bitmap,
                     isHdrBuffer = fresh.isHdrBuffer,
                     transferEncoding = fresh.transferEncoding,
-                    ownedByCache = cached,
+                    cachedEntry = cachedEntry,
                 )
             }
 
@@ -197,7 +197,6 @@ class VideoFrameCapturer(
         compressionLevel: Int,
     ): FrameCaptureResult {
         val extractedBitmap = extracted.bitmap
-        val ownedByCache = extracted.ownedByCache
         val transferEncoding = extracted.transferEncoding
         val sourcePeakNits = HdrColorPipeline.parseSourcePeakNits(
             hdrStaticInfo = hdrStaticInfo,
@@ -267,9 +266,7 @@ class VideoFrameCapturer(
                 errorMessage = "Save: $detail",
             )
         } finally {
-            if (!ownedByCache) {
-                recycleSafely(bitmap = extractedBitmap)
-            }
+            releaseExtractedFrame(extracted = extracted)
         }
     }
 
@@ -378,7 +375,7 @@ class VideoFrameCapturer(
                     bitmap = bitmap,
                     isHdrBuffer = attempt.extractHdrFrames,
                     transferEncoding = transferEncoding,
-                    ownedByCache = false,
+                    cachedEntry = null,
                 ),
             )
         } catch (error: Throwable) {
@@ -443,17 +440,19 @@ class VideoFrameCapturer(
         val cached = cachedFrame ?: return@synchronized null
         if (!frameCacheEnabled || cached.bitmap.isRecycled) {
             cachedFrame = null
+            cached.evicted = true
             return@synchronized null
         }
         if (cached.mediaId == mediaId &&
             cached.uriString == uriString &&
             cached.positionMs == positionMs
         ) {
+            cached.activeUsers += 1
             ExtractedFrame(
                 bitmap = cached.bitmap,
                 isHdrBuffer = cached.isHdrBuffer,
                 transferEncoding = cached.transferEncoding,
-                ownedByCache = true,
+                cachedEntry = cached,
             )
         } else {
             null
@@ -467,28 +466,58 @@ class VideoFrameCapturer(
         bitmap: Bitmap,
         isHdrBuffer: Boolean,
         transferEncoding: HdrTransferEncoding,
-    ): Boolean {
-        var evicted: CachedFrame? = null
-        val stored = synchronized(cacheLock) {
+    ): CachedFrame? {
+        var bitmapToRecycle: Bitmap? = null
+        val storedEntry = synchronized(cacheLock) {
             if (frameCacheEnabled && !bitmap.isRecycled) {
-                evicted = cachedFrame
-                cachedFrame = CachedFrame(
+                val previous = cachedFrame
+                if (previous != null && previous.bitmap !== bitmap) {
+                    previous.evicted = true
+                    if (previous.activeUsers == 0) {
+                        bitmapToRecycle = previous.bitmap
+                    }
+                }
+                val entry = CachedFrame(
                     mediaId = mediaId,
                     uriString = uriString,
                     positionMs = positionMs,
                     isHdrBuffer = isHdrBuffer,
                     transferEncoding = transferEncoding,
                     bitmap = bitmap,
+                    activeUsers = 1,
                 )
-                true
+                cachedFrame = entry
+                entry
             } else {
-                false
+                null
             }
         }
-        if (evicted != null && evicted.bitmap !== bitmap) {
-            recycleSafely(bitmap = evicted.bitmap)
+        recycleSafely(bitmap = bitmapToRecycle)
+        return storedEntry
+    }
+
+    private fun evictCachedFrameLocked(): Bitmap? {
+        val existing = cachedFrame ?: return null
+        cachedFrame = null
+        existing.evicted = true
+        return if (existing.activeUsers == 0) existing.bitmap else null
+    }
+
+    private fun releaseExtractedFrame(extracted: ExtractedFrame) {
+        val cachedEntry = extracted.cachedEntry
+        if (cachedEntry == null) {
+            recycleSafely(bitmap = extracted.bitmap)
+            return
         }
-        return stored
+        val bitmapToRecycle = synchronized(cacheLock) {
+            cachedEntry.activeUsers = (cachedEntry.activeUsers - 1).coerceAtLeast(minimumValue = 0)
+            if (cachedEntry.evicted && cachedEntry.activeUsers == 0) {
+                cachedEntry.bitmap
+            } else {
+                null
+            }
+        }
+        recycleSafely(bitmap = bitmapToRecycle)
     }
 
     private fun recycleSafely(bitmap: Bitmap?) {
@@ -618,13 +647,15 @@ class VideoFrameCapturer(
         val isHdrBuffer: Boolean,
         val transferEncoding: HdrTransferEncoding,
         val bitmap: Bitmap,
+        var activeUsers: Int = 0,
+        var evicted: Boolean = false,
     )
 
     private class ExtractedFrame(
         val bitmap: Bitmap,
         val isHdrBuffer: Boolean,
         val transferEncoding: HdrTransferEncoding,
-        val ownedByCache: Boolean,
+        val cachedEntry: CachedFrame?,
     )
 
     private class ExtractionOutcome(

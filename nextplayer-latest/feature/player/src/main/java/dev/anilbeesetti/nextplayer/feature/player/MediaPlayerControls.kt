@@ -82,7 +82,6 @@ internal fun MediaPlayerControls(
         seekIncrementMs = playerPreferences.seekIncrement.seconds.inWholeMilliseconds,
     )
     var overlayView by remember { mutableStateOf<OverlayView?>(value = null) }
-    var isQuickCapturing by remember { mutableStateOf(value = false) }
     val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(metadataState.mediaId) {
         if (overlayView == OverlayView.CHAPTERS) overlayView = null
@@ -192,40 +191,37 @@ internal fun MediaPlayerControls(
                     onPictureInPictureClick = onPictureInPictureClick,
                     onQuickScreenshotClick = {
                         val controller = player as? MediaController ?: return@PlayerControls
-                        if (isQuickCapturing) return@PlayerControls
                         controlsVisibilityState.hideControls()
                         coroutineScope.launch {
-                            isQuickCapturing = true
-                            Toast.makeText(
-                                context,
-                                R.string.capturing_screenshot,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            try {
-                                val result = controller.captureOriginalFrame(
-                                    pngCompressionLevel =
-                                        playerPreferences.screenshotPngCompression,
-                                )
-                                val message = if (result.success) {
+                            val enqueueResult = controller.captureOriginalFrame(
+                                pngCompressionLevel =
+                                    playerPreferences.screenshotPngCompression,
+                            )
+                            val message = if (enqueueResult.accepted) {
+                                if (enqueueResult.pendingCount > 1) {
                                     context.getString(
-                                        R.string.screenshot_saved,
-                                        result.formatLabel ?: result.fileName.orEmpty(),
+                                        R.string.screenshot_queued,
+                                        enqueueResult.pendingCount,
                                     )
                                 } else {
-                                    context.getString(
-                                        R.string.screenshot_failed,
-                                        result.errorMessage?.takeIf { it.isNotBlank() }
-                                            ?: "Unknown error",
-                                    )
+                                    context.getString(R.string.capturing_screenshot)
                                 }
-                                Toast.makeText(
-                                    context,
-                                    message,
-                                    Toast.LENGTH_LONG,
-                                ).show()
-                            } finally {
-                                isQuickCapturing = false
+                            } else {
+                                context.getString(
+                                    R.string.screenshot_failed,
+                                    enqueueResult.errorMessage?.takeIf { it.isNotBlank() }
+                                        ?: "Unknown error",
+                                )
                             }
+                            Toast.makeText(
+                                context,
+                                message,
+                                if (enqueueResult.accepted) {
+                                    Toast.LENGTH_SHORT
+                                } else {
+                                    Toast.LENGTH_LONG
+                                },
+                            ).show()
                         }
                     },
                     middleControlsModifier = Modifier.thenIf(condition = isTv) {
@@ -256,6 +252,7 @@ internal fun MediaPlayerControls(
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
                 subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
                 screenshotPngCompression = playerPreferences.screenshotPngCompression,
+                screenshotQueueState = state.screenshotQueueState,
                 onDismiss = { overlayView = null },
                 onVideoDecoderModeSelected = {
                     onAction(PlayerAction.SetVideoDecoderMode(mode = it))

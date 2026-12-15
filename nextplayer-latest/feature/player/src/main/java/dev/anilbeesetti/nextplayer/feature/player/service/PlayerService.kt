@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
@@ -97,6 +98,9 @@ import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameCaptureResult
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameStepperMath
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotCaptureQueue
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotEnqueueResult
+import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.VideoFrameCapturer
 import dev.anilbeesetti.nextplayer.feature.player.utils.isExplicitPlaylistItem
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
@@ -162,6 +166,28 @@ class PlayerService : MediaSessionService() {
     private lateinit var trackSelector: DefaultTrackSelector
     private val decoderRecoveryManager = DecoderRecoveryManager()
     private lateinit var videoFrameCapturer: VideoFrameCapturer
+    private var activeScreenshotToast: Toast? = null
+    private val screenshotCaptureQueue = ScreenshotCaptureQueue<PendingCaptureRequest>(
+        scope = serviceScope,
+        executor = { request ->
+            videoFrameCapturer.captureAndSave(
+                mediaItem = request.mediaItem,
+                positionMs = request.positionMs,
+                title = request.title,
+                isHdr = request.isHdr,
+                hdrStaticInfo = request.hdrStaticInfo,
+                pngCompressionLevel = request.pngCompressionLevel,
+                dv7Fallback = request.dv7Fallback,
+                sampleMimeType = request.sampleMimeType,
+                codecs = request.codecs,
+            )
+        },
+        onStateChanged = ::publishScreenshotQueueState,
+        onCompleted = { _, _, result ->
+            showScreenshotCompletionToast(result = result)
+        },
+        formatError = VideoFrameCapturer::formatExtractionError,
+    )
 
     @Volatile
     private var lastRenderedFramePtsUs: Long = C.TIME_UNSET
@@ -900,47 +926,28 @@ class PlayerService : MediaSessionService() {
                         CustomCommands.SCREENSHOT_PNG_COMPRESSION_KEY,
                         playerPreferences.screenshotPngCompression,
                     )
-                    val capture = try {
-                        captureCurrentFrame(
-                            player = player,
-                            pngCompressionLevel = pngCompression,
-                        )
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (error: Throwable) {
-                        FrameCaptureResult(
-                            success = false,
-                            errorMessage = VideoFrameCapturer.formatExtractionError(
-                                throwable = error,
-                            ),
-                        )
-                    }
+                    val enqueueResult = enqueueCurrentFrameCapture(
+                        player = player,
+                        pngCompressionLevel = pngCompression,
+                    )
                     return@future SessionResult(
                         SessionResult.RESULT_SUCCESS,
                         Bundle().apply {
                             putBoolean(
-                                CustomCommands.CAPTURE_SUCCESS_KEY,
-                                capture.success,
+                                CustomCommands.CAPTURE_ACCEPTED_KEY,
+                                enqueueResult.accepted,
                             )
-                            putString(
-                                CustomCommands.CAPTURE_FILE_NAME_KEY,
-                                capture.fileName,
-                            )
-                            putInt(
-                                CustomCommands.FRAME_WIDTH_KEY,
-                                capture.width,
+                            putLong(
+                                CustomCommands.CAPTURE_REQUEST_ID_KEY,
+                                enqueueResult.requestId,
                             )
                             putInt(
-                                CustomCommands.FRAME_HEIGHT_KEY,
-                                capture.height,
-                            )
-                            putString(
-                                CustomCommands.CAPTURE_FORMAT_LABEL_KEY,
-                                capture.formatLabel,
+                                CustomCommands.CAPTURE_PENDING_COUNT_KEY,
+                                enqueueResult.pendingCount,
                             )
                             putString(
                                 CustomCommands.CAPTURE_ERROR_MESSAGE_KEY,
-                                capture.errorMessage,
+                                enqueueResult.errorMessage,
                             )
                         },
                     )
@@ -1162,13 +1169,19 @@ class PlayerService : MediaSessionService() {
             player.clearMediaItems()
             player.stop()
         }
-        stopSelf()
+        screenshotCaptureQueue.awaitIdle()
+        if ((mediaSession?.player?.mediaItemCount ?: 0) == 0) {
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         artworkLoadJob?.cancel()
         resolveTitleJob?.cancel()
+        activeScreenshotToast?.cancel()
+        activeScreenshotToast = null
+        screenshotCaptureQueue.cancel()
         resetFrameTracking()
         if (::videoFrameCapturer.isInitialized) {
             videoFrameCapturer.release()
@@ -1314,12 +1327,13 @@ class PlayerService : MediaSessionService() {
         }
     }
 
-    private suspend fun captureCurrentFrame(
+    private fun enqueueCurrentFrameCapture(
         player: ExoPlayer,
         pngCompressionLevel: Int,
-    ): FrameCaptureResult {
-        val mediaItem = player.currentMediaItem ?: return FrameCaptureResult(
-            success = false,
+    ): ScreenshotEnqueueResult {
+        val mediaItem = player.currentMediaItem ?: return ScreenshotEnqueueResult(
+            accepted = false,
+            pendingCount = screenshotCaptureQueue.currentState().pendingCount,
             errorMessage = "No active video",
         )
         val ptsUs = lastRenderedFramePtsUs.takeIf { it != C.TIME_UNSET }
@@ -1331,18 +1345,79 @@ class PlayerService : MediaSessionService() {
         val title = mediaItem.mediaMetadata.title?.toString().orEmpty().ifBlank {
             getFilenameFromUri(uri = mediaItem.localConfiguration?.uri ?: Uri.EMPTY)
         }
-        return videoFrameCapturer.captureAndSave(
-            mediaItem = mediaItem,
-            positionMs = positionMs,
-            title = title,
-            isHdr = isHdr,
-            hdrStaticInfo = colorInfo?.hdrStaticInfo,
-            pngCompressionLevel = pngCompressionLevel,
-            dv7Fallback = playerPreferences.dv7Fallback,
-            sampleMimeType = videoFmt?.sampleMimeType,
-            codecs = videoFmt?.codecs,
+        return screenshotCaptureQueue.enqueue(
+            payload = PendingCaptureRequest(
+                mediaItem = mediaItem,
+                positionMs = positionMs,
+                title = title,
+                isHdr = isHdr,
+                hdrStaticInfo = colorInfo?.hdrStaticInfo?.copyOf(),
+                pngCompressionLevel = pngCompressionLevel,
+                dv7Fallback = playerPreferences.dv7Fallback,
+                sampleMimeType = videoFmt?.sampleMimeType,
+                codecs = videoFmt?.codecs,
+            ),
         )
     }
+
+    private fun publishScreenshotQueueState(state: ScreenshotQueueState) {
+        val session = mediaSession ?: return
+        session.sessionExtras = Bundle(session.sessionExtras).apply {
+            putInt(
+                CustomCommands.SCREENSHOT_PENDING_COUNT_KEY,
+                state.pendingCount,
+            )
+            putLong(
+                CustomCommands.SCREENSHOT_LAST_COMPLETED_ID_KEY,
+                state.lastCompletedId,
+            )
+            putBoolean(
+                CustomCommands.SCREENSHOT_LAST_SUCCESS_KEY,
+                state.lastSuccess,
+            )
+            putString(
+                CustomCommands.SCREENSHOT_LAST_ERROR_MESSAGE_KEY,
+                state.lastErrorMessage,
+            )
+        }
+    }
+
+    private fun showScreenshotCompletionToast(result: FrameCaptureResult) {
+        val message = if (result.success) {
+            getString(
+                coreUiR.string.screenshot_saved,
+                result.formatLabel ?: result.fileName.orEmpty(),
+            )
+        } else {
+            val detail = result.errorMessage?.takeIf { it.isNotBlank() } ?: "Unknown error"
+            getString(
+                coreUiR.string.screenshot_failed,
+                detail,
+            )
+        }
+        runCatching {
+            activeScreenshotToast?.cancel()
+            val toast = Toast.makeText(
+                applicationContext,
+                message,
+                if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+            )
+            activeScreenshotToast = toast
+            toast.show()
+        }
+    }
+
+    private class PendingCaptureRequest(
+        val mediaItem: MediaItem,
+        val positionMs: Long,
+        val title: String,
+        val isHdr: Boolean,
+        val hdrStaticInfo: ByteArray?,
+        val pngCompressionLevel: Int,
+        val dv7Fallback: Boolean,
+        val sampleMimeType: String?,
+        val codecs: String?,
+    )
 
     private fun Long.validDurationOrNull(): Long? = takeIf { it != C.TIME_UNSET && it >= 0 }
 

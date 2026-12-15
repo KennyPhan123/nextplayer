@@ -115,4 +115,58 @@ class DecoderServiceStateTest {
             state.requestedAudioMode,
         )
     }
+
+    @Test
+    fun extrasCarryScreenshotQueueState() {
+        val emptyState = Bundle().screenshotQueueState()
+        assertEquals(
+            0,
+            emptyState.pendingCount,
+        )
+        assertEquals(
+            0L,
+            emptyState.lastCompletedId,
+        )
+        assertEquals(
+            true,
+            emptyState.lastSuccess,
+        )
+        assertNull(emptyState.lastErrorMessage)
+
+        val extras = Bundle().apply {
+            putInt(
+                CustomCommands.SCREENSHOT_PENDING_COUNT_KEY,
+                2,
+            )
+            putLong(
+                CustomCommands.SCREENSHOT_LAST_COMPLETED_ID_KEY,
+                5L,
+            )
+            putBoolean(
+                CustomCommands.SCREENSHOT_LAST_SUCCESS_KEY,
+                false,
+            )
+            putString(
+                CustomCommands.SCREENSHOT_LAST_ERROR_MESSAGE_KEY,
+                "Timeout (30s)",
+            )
+        }
+        val state = extras.screenshotQueueState()
+        assertEquals(
+            2,
+            state.pendingCount,
+        )
+        assertEquals(
+            5L,
+            state.lastCompletedId,
+        )
+        assertEquals(
+            false,
+            state.lastSuccess,
+        )
+        assertEquals(
+            "Timeout (30s)",
+            state.lastErrorMessage,
+        )
+    }
 }
