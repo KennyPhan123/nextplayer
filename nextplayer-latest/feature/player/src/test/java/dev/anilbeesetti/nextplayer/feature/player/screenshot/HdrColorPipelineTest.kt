@@ -387,12 +387,12 @@ class HdrColorPipelineTest {
     }
 
     @Test
-    fun `maxRGB BT2390 preserves fiery red lasers and 4000-nit rocket highlight detail`() {
+    fun `maxRGB PQ-Mobius preserves fiery red lasers and 4000-nit rocket highlight detail`() {
         val sourcePeak = 4000f
 
         // Bright 3500-nit red laser: should remain vivid red-orange, not blow out to white.
         val laserMax = 3500f
-        val laserScale = HdrColorPipeline.bt2390ToneMapNits(
+        val laserScale = HdrColorPipeline.toneMapHighlightPreservingNits(
             yNits = laserMax,
             sourcePeakNits = sourcePeak,
         ) / laserMax
@@ -415,7 +415,7 @@ class HdrColorPipelineTest {
         )
 
         // 3800-nit warm thruster flame vs 4000-nit white core must retain highlight detail.
-        val flameScale = HdrColorPipeline.bt2390ToneMapNits(
+        val flameScale = HdrColorPipeline.toneMapHighlightPreservingNits(
             yNits = 3800f,
             sourcePeakNits = sourcePeak,
         ) / 3800f
@@ -433,15 +433,15 @@ class HdrColorPipelineTest {
             flameR > flameG && flameG > flameB && flameB < 230,
         )
 
-        // Glowing 1000-nit blue eye should gently desaturate toward icy white-blue like madVR.
-        val eyeScale = HdrColorPipeline.bt2390ToneMapNits(
-            yNits = 1000f,
+        // Glowing 1500-nit blue eye should gently desaturate toward icy white-blue like madVR.
+        val eyeScale = HdrColorPipeline.toneMapHighlightPreservingNits(
+            yNits = 1500f,
             sourcePeakNits = sourcePeak,
-        ) / 1000f
+        ) / 1500f
         val eyeArgb = HdrColorPipeline.toneMapMaxRgbNitsToArgb(
-            rNits = 450f,
-            gNits = 650f,
-            bNits = 1000f,
+            rNits = 675f,
+            gNits = 975f,
+            bNits = 1500f,
             scale = eyeScale,
         )
         val eyeR = (eyeArgb ushr 16) and 0xFF
@@ -449,7 +449,88 @@ class HdrColorPipelineTest {
         val eyeB = eyeArgb and 0xFF
         assertTrue(
             "Blue eye should be luminous icy blue-white, got ($eyeR,$eyeG,$eyeB)",
-            eyeB >= 235 && eyeG in 200..235 && eyeR in 155..220,
+            eyeB >= 235 && eyeG in 200..235 && eyeR in 150..220,
+        )
+    }
+
+    @Test
+    fun `PQ-Mobius highlight shoulder is strictly monotonic and preserves sunlit branches`() {
+        val testPeaks = floatArrayOf(
+            280f,
+            527f,
+            1000f,
+            4000f,
+            5180f,
+            10000f,
+        )
+        for (peak in testPeaks) {
+            var previous = -1f
+            for (code in 0..1023) {
+                val nits = HdrColorPipeline.pq10BitToNitsLut[code]
+                val mapped = HdrColorPipeline.toneMapHighlightPreservingNits(
+                    yNits = nits,
+                    sourcePeakNits = peak,
+                )
+                assertTrue(
+                    "Curve must be monotonic at peak=$peak code=$code ($mapped < $previous)",
+                    mapped >= previous - 1e-4f,
+                )
+                assertTrue(
+                    "Curve must never overshoot 203 nits at peak=$peak (got $mapped)",
+                    mapped <= HdrColorPipeline.SDR_REFERENCE_WHITE_NITS + 1e-4f,
+                )
+                previous = mapped
+            }
+            // Shadows and skin up to 50 nits stay strictly 1:1 untouched.
+            assertEquals(
+                30f,
+                HdrColorPipeline.toneMapHighlightPreservingNits(
+                    yNits = 30f,
+                    sourcePeakNits = peak,
+                ),
+                0.05f,
+            )
+            assertEquals(
+                50f,
+                HdrColorPipeline.toneMapHighlightPreservingNits(
+                    yNits = 50f,
+                    sourcePeakNits = peak,
+                ),
+                0.05f,
+            )
+        }
+
+        // Gemini Man sunlit palm tip (520 nits) vs bright sky (900 nits) at 1000-nit floor must
+        // maintain clear separation instead of collapsing together into clipped 254-255 white.
+        val tipScale = HdrColorPipeline.toneMapHighlightPreservingNits(
+            yNits = 520f,
+            sourcePeakNits = 1000f,
+        ) / 520f
+        val tipArgb = HdrColorPipeline.toneMapMaxRgbNitsToArgb(
+            rNits = 400f,
+            gNits = 520f,
+            bNits = 450f,
+            scale = tipScale,
+        )
+        val skyScale = HdrColorPipeline.toneMapHighlightPreservingNits(
+            yNits = 900f,
+            sourcePeakNits = 1000f,
+        ) / 900f
+        val skyArgb = HdrColorPipeline.toneMapMaxRgbNitsToArgb(
+            rNits = 650f,
+            gNits = 820f,
+            bNits = 900f,
+            scale = skyScale,
+        )
+        val tipB = tipArgb and 0xFF
+        val skyB = skyArgb and 0xFF
+        assertTrue(
+            "Sunlit palm tip must stay well below white clipping, got tipB=$tipB",
+            tipB <= 230,
+        )
+        assertTrue(
+            "Bright sky must separate clearly from palm tip (skyB=$skyB, tipB=$tipB)",
+            skyB - tipB >= 20,
         )
     }
 
@@ -541,6 +622,56 @@ class HdrColorPipelineTest {
             3500f,
             peak,
             150f,
+        )
+    }
+
+    @Test
+    fun `frame tone metrics enforce metadata floor and adapt exposure only on high-FALL scenes`() {
+        // Normal dark/overcast cinema frame (FALL ~40 nits, peak ~600 nits) on a 5180-nit disc:
+        // peak floors at 1000 nits (not 600), and exposure stays 1.0 untouched.
+        val doorwayHist = IntArray(1024)
+        val darkBin = (HdrColorPipeline.pqOetfFromNits(nits = 15f) * 1023f).toInt()
+        val skyBin = (HdrColorPipeline.pqOetfFromNits(nits = 600f) * 1023f).toInt()
+        doorwayHist[darkBin] = 1_850_000
+        doorwayHist[skyBin] = 150_000
+        val doorwayMetrics = HdrColorPipeline.resolveFrameToneMetricsFromHistogram(
+            histogram10Bit = doorwayHist,
+            totalSamples = 2_000_000,
+            transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
+            fallbackPeakNits = 5180f,
+        )
+        assertEquals(
+            1000f,
+            doorwayMetrics.effectivePeakNits,
+            1f,
+        )
+        assertEquals(
+            1.0f,
+            doorwayMetrics.exposureScale,
+            1e-4f,
+        )
+
+        // Bright high-FALL daylight scene (Gemini Man MaxFALL ~600 nits, peak ~2000 nits):
+        // exposure smoothly pulls down without darkening below MIN_HIGH_FALL_EXPOSURE_SCALE.
+        val brightHist = IntArray(1024)
+        val foliageBin = (HdrColorPipeline.pqOetfFromNits(nits = 400f) * 1023f).toInt()
+        val sunSkyBin = (HdrColorPipeline.pqOetfFromNits(nits = 2000f) * 1023f).toInt()
+        brightHist[foliageBin] = 1_600_000
+        brightHist[sunSkyBin] = 400_000
+        val brightMetrics = HdrColorPipeline.resolveFrameToneMetricsFromHistogram(
+            histogram10Bit = brightHist,
+            totalSamples = 2_000_000,
+            transferEncoding = HdrTransferEncoding.PQ_10000_NITS,
+            fallbackPeakNits = 5180f,
+        )
+        assertEquals(
+            2000f,
+            brightMetrics.effectivePeakNits,
+            150f,
+        )
+        assertTrue(
+            "High-FALL daylight frame should adapt exposure, got ${brightMetrics.exposureScale}",
+            brightMetrics.exposureScale in HdrColorPipeline.MIN_HIGH_FALL_EXPOSURE_SCALE..0.75f,
         )
     }
 

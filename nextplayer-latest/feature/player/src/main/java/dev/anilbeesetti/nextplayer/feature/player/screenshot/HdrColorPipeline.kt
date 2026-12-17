@@ -26,20 +26,27 @@ enum class HdrTransferEncoding {
 }
 
 /**
- * Cinema-grade HDR color conversion pipeline matching madVR / libplacebo `bt.2390` highlight
- * recovery, color preservation, and smooth 8-bit output.
+ * Cinema-grade HDR color conversion pipeline combining madVR Dynamic Target Nits (DTN) scene
+ * adaptation with a C1-smooth PQ-space Mobius highlight shoulder, color preservation, and smooth
+ * 8-bit output.
  *
  * Uses [PqEncodingGlEffect] to carry unclipped `0..10,000` nit PQ optical data out of Media3's
- * `FrameExtractor`, measures the per-frame highlight peak (99.995th percentile), applies `maxRGB`
- * ITU-R BT.2390 Hermite roll-off with C1-smooth highlight desaturation and soft BT.2020 -> BT.709
- * gamut compression, and finishes with 8x8 Bayer ordered dithering to eliminate highlight and
- * shadow banding in the final 8-bit lossless PNG.
+ * `FrameExtractor`, measures per-frame peak (99.995th percentile, floored by container metadata up
+ * to 1,000 nits) and frame-average light level (FALL), adapts exposure gently on ultra-bright
+ * high-FALL scenes (e.g. 5,180-nit / 1,577-FALL daylight masters), applies `maxRGB` PQ-Mobius
+ * roll-off with a strictly positive highlight slope (preventing bright foliage/clouds from
+ * collapsing into clipped white), and finishes with soft BT.2020 -> BT.709 gamut compression and
+ * 8x8 Bayer ordered dithering.
  */
 object HdrColorPipeline {
     const val HLG_MAX_NITS = 1000.0f
     const val PQ_MAX_NITS = 10000.0f
     const val SDR_REFERENCE_WHITE_NITS = 203.0f
     const val MIN_DYNAMIC_PEAK_NITS = 280.0f
+    const val TONE_MAP_KNEE_NITS = 50.0f
+    const val DYNAMIC_PEAK_METADATA_FLOOR_CAP_NITS = 1000.0f
+    const val HIGH_FALL_ADAPT_START_NITS = 120.0f
+    const val MIN_HIGH_FALL_EXPOSURE_SCALE = 0.55f
     const val ULTRA_HDR_MAX_BOOST = HLG_MAX_NITS / SDR_REFERENCE_WHITE_NITS
     const val GAINMAP_EPSILON = 1.0f / 64.0f
     const val GAINMAP_SCALE_FACTOR = 4
@@ -58,7 +65,8 @@ object HdrColorPipeline {
     private const val TONE_MAP_LUT_SIZE = 4096
     private const val DYNAMIC_PEAK_SAMPLE_STRIDE = 2
     private const val DYNAMIC_PEAK_TAIL_DIVISOR = 20_000
-    private const val HIGHLIGHT_DESAT_START = 0.65f
+    private const val HIGH_FALL_ADAPT_POWER = 0.35
+    private const val HIGHLIGHT_DESAT_START = 0.72f
     private const val HIGHLIGHT_DESAT_STRENGTH = 0.28f
     private const val HIGHLIGHT_WHITE_MIX = 0.75f
     private const val GAMUT_LOWER_SOFT_THRESHOLD = 0.85f
@@ -251,6 +259,64 @@ object HdrColorPipeline {
     }
 
     /**
+     * C1-smooth rational (Mobius) highlight shoulder in perceptual PQ space.
+     *
+     * Shadows and lower midtones up to [kneeNits] pass through 1:1 untouched with slope 1.0.
+     * Above [kneeNits], the curve rolls off smoothly to [targetPeakNits] at [sourcePeakNits] with
+     * a strictly positive end slope `(H / dx)^2 > 0` across the entire 0-10,000 nit range. Unlike
+     * BT.2390's zero-slope top tangent (which flattens bright sunlit foliage, branches, and clouds
+     * into clipped 250-255 white), this preserves crisp tonal separation right up to peak white
+     * with mathematically guaranteed monotonicity and zero overshoot.
+     */
+    fun toneMapHighlightPreservingNits(
+        yNits: Float,
+        sourcePeakNits: Float,
+        targetPeakNits: Float = SDR_REFERENCE_WHITE_NITS,
+        kneeNits: Float = TONE_MAP_KNEE_NITS,
+    ): Float {
+        if (yNits <= 0f) return 0f
+        val effectiveSource = sourcePeakNits.coerceAtLeast(minimumValue = targetPeakNits + 1f)
+        val eSrc = pqOetfFromNits(nits = effectiveSource)
+        val eDst = pqOetfFromNits(nits = targetPeakNits)
+        val ks = min(
+            pqOetfFromNits(nits = kneeNits),
+            eDst * 0.85f,
+        )
+        val e1 = min(
+            eSrc,
+            pqOetfFromNits(nits = yNits),
+        )
+        val e2 = if (e1 <= ks || eSrc <= ks) {
+            e1
+        } else {
+            val dx = eSrc - ks
+            val headroom = eDst - ks
+            val mBar = headroom / dx
+            val u = (e1 - ks) / dx
+            ks + headroom * (u / (mBar + (1.0f - mBar) * u))
+        }
+        return pqEotfToNits(pq = e2).coerceAtMost(maximumValue = targetPeakNits)
+    }
+
+    /**
+     * Computes a madVR Dynamic Target Nits (DTN) inspired exposure scale from a frame's average
+     * light level (FALL). Normal and dark cinema frames (`<= 120 nits` FALL) stay at `1.0`
+     * untouched; ultra-bright daylight HDR frames (e.g. `MaxFALL = 1,577 nits`) pull down smoothly
+     * so bright outdoor skies and sunlit foliage retain headroom without crushing into white.
+     */
+    internal fun computeHighFallExposureScale(frameFallNits: Float): Float {
+        if (frameFallNits <= HIGH_FALL_ADAPT_START_NITS) return 1.0f
+        return (HIGH_FALL_ADAPT_START_NITS / frameFallNits)
+            .toDouble()
+            .pow(HIGH_FALL_ADAPT_POWER)
+            .toFloat()
+            .coerceIn(
+                minimumValue = MIN_HIGH_FALL_EXPOSURE_SCALE,
+                maximumValue = 1.0f,
+            )
+    }
+
+    /**
      * C1-smooth hyperbolic gamut knee: leaves in-gamut distances `<= threshold` 100% untouched and
      * smoothly compresses out-of-gamut excursions asymptotically toward `1.0` with slope 1 at
      * [threshold], eliminating visible contour ridges at the BT.709 gamut boundary.
@@ -265,24 +331,35 @@ object HdrColorPipeline {
         return threshold + headroom * (excess / (excess + headroom))
     }
 
+    internal data class FrameToneMetrics(
+        val effectivePeakNits: Float,
+        val frameFallNits: Float,
+        val exposureScale: Float,
+    )
+
     /**
-     * Builds a 1024-entry perceptual BT.2390 scale LUT indexed directly by the 10-bit `maxRGB`
-     * code (`0..1023`), eliminating shadow quantization error across the full 0-10,000 nit range.
+     * Builds a 1024-entry highlight-preserving perceptual scale LUT indexed directly by the 10-bit
+     * `maxRGB` code (`0..1023`), eliminating shadow quantization error across 0-10,000 nits.
      */
     internal fun buildBt2390ScaleLutFor10Bit(
         sourcePeakNits: Float,
         transferEncoding: HdrTransferEncoding,
         targetPeakNits: Float = SDR_REFERENCE_WHITE_NITS,
+        exposureScale: Float = 1.0f,
     ): FloatArray {
         val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
+        val exposedPeak = max(
+            MIN_DYNAMIC_PEAK_NITS,
+            sourcePeakNits * exposureScale,
+        )
         return FloatArray(1024) { code ->
             val maxNits = nitsLut[code]
             if (maxNits <= 0f) {
-                1.0f
+                exposureScale
             } else {
-                val mapped = bt2390ToneMapNits(
-                    yNits = maxNits,
-                    sourcePeakNits = sourcePeakNits,
+                val mapped = toneMapHighlightPreservingNits(
+                    yNits = maxNits * exposureScale,
+                    sourcePeakNits = exposedPeak,
                     targetPeakNits = targetPeakNits,
                 )
                 mapped / maxNits
@@ -290,39 +367,55 @@ object HdrColorPipeline {
         }
     }
 
-    /** Builds a 4097-entry perceptual BT.2390 scale LUT indexed by PQ signal `[0..1]`. */
+    /** Builds a 4097-entry highlight-preserving perceptual scale LUT indexed by PQ `[0..1]`. */
     internal fun buildBt2390ScaleLutByPq(
         sourcePeakNits: Float,
         targetPeakNits: Float = SDR_REFERENCE_WHITE_NITS,
-    ): FloatArray = FloatArray(TONE_MAP_LUT_SIZE + 1) { i ->
-        if (i == 0) {
-            1.0f
-        } else {
-            val yIn = pqEotfToNits(pq = i / TONE_MAP_LUT_SIZE.toFloat())
-            if (yIn <= 0f) {
-                1.0f
+        exposureScale: Float = 1.0f,
+    ): FloatArray {
+        val exposedPeak = max(
+            MIN_DYNAMIC_PEAK_NITS,
+            sourcePeakNits * exposureScale,
+        )
+        return FloatArray(TONE_MAP_LUT_SIZE + 1) { i ->
+            if (i == 0) {
+                exposureScale
             } else {
-                val yOut = bt2390ToneMapNits(
-                    yNits = yIn,
-                    sourcePeakNits = sourcePeakNits,
-                    targetPeakNits = targetPeakNits,
-                )
-                yOut / yIn
+                val yIn = pqEotfToNits(pq = i / TONE_MAP_LUT_SIZE.toFloat())
+                if (yIn <= 0f) {
+                    exposureScale
+                } else {
+                    val yOut = toneMapHighlightPreservingNits(
+                        yNits = yIn * exposureScale,
+                        sourcePeakNits = exposedPeak,
+                        targetPeakNits = targetPeakNits,
+                    )
+                    yOut / yIn
+                }
             }
         }
     }
 
-    internal fun resolveDynamicPeakNitsFromHistogram(
+    internal fun resolveFrameToneMetricsFromHistogram(
         histogram10Bit: IntArray,
         totalSamples: Int,
         transferEncoding: HdrTransferEncoding,
         fallbackPeakNits: Float,
-    ): Float {
+    ): FrameToneMetrics {
         val ceiling = ceilingNitsFor(transferEncoding = transferEncoding)
+        val metadataFloor = min(
+            fallbackPeakNits,
+            DYNAMIC_PEAK_METADATA_FLOOR_CAP_NITS,
+        )
         if (totalSamples <= 0) {
-            return fallbackPeakNits.coerceIn(
+            val safePeak = fallbackPeakNits.coerceIn(
                 minimumValue = MIN_DYNAMIC_PEAK_NITS,
                 maximumValue = ceiling,
+            )
+            return FrameToneMetrics(
+                effectivePeakNits = safePeak,
+                frameFallNits = 0f,
+                exposureScale = 1.0f,
             )
         }
         val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
@@ -339,19 +432,44 @@ object HdrColorPipeline {
                 break
             }
         }
-        val measuredNits = nitsLut[peakBin]
-        return if (measuredNits <= 0f) {
-            fallbackPeakNits.coerceIn(
-                minimumValue = MIN_DYNAMIC_PEAK_NITS,
-                maximumValue = ceiling,
-            )
-        } else {
-            measuredNits.coerceIn(
-                minimumValue = MIN_DYNAMIC_PEAK_NITS,
-                maximumValue = ceiling,
-            )
+        var weightedNitsSum = 0.0
+        for (bin in 0..1023) {
+            val count = histogram10Bit[bin]
+            if (count > 0) {
+                weightedNitsSum += count.toDouble() * nitsLut[bin].toDouble()
+            }
         }
+        val measuredNits = nitsLut[peakBin]
+        val effectivePeak = if (measuredNits <= 0f) {
+            fallbackPeakNits
+        } else {
+            max(
+                measuredNits,
+                metadataFloor,
+            )
+        }.coerceIn(
+            minimumValue = MIN_DYNAMIC_PEAK_NITS,
+            maximumValue = ceiling,
+        )
+        val frameFallNits = (weightedNitsSum / totalSamples.toDouble()).toFloat()
+        return FrameToneMetrics(
+            effectivePeakNits = effectivePeak,
+            frameFallNits = frameFallNits,
+            exposureScale = computeHighFallExposureScale(frameFallNits = frameFallNits),
+        )
     }
+
+    internal fun resolveDynamicPeakNitsFromHistogram(
+        histogram10Bit: IntArray,
+        totalSamples: Int,
+        transferEncoding: HdrTransferEncoding,
+        fallbackPeakNits: Float,
+    ): Float = resolveFrameToneMetricsFromHistogram(
+        histogram10Bit = histogram10Bit,
+        totalSamples = totalSamples,
+        transferEncoding = transferEncoding,
+        fallbackPeakNits = fallbackPeakNits,
+    ).effectivePeakNits
 
     /**
      * Streams a high-bit-depth HDR [Bitmap] (`RGBA_1010102` or `RGBA_F16`) directly through our
@@ -380,7 +498,7 @@ object HdrColorPipeline {
                 directBuffer.rewind()
                 val intBuf = directBuffer.asIntBuffer()
                 val rowPacked = IntArray(width)
-                val dynamicPeakNits = measureDynamicPeakNitsFrom10BitBuffer(
+                val toneMetrics = measureFrameToneMetricsFrom10BitBuffer(
                     intBuf = intBuf,
                     width = width,
                     height = height,
@@ -391,8 +509,9 @@ object HdrColorPipeline {
                 intBuf.rewind()
                 val nitsLut = nitsLutFor(transferEncoding = transferEncoding)
                 val scaleByCodeLut = buildBt2390ScaleLutFor10Bit(
-                    sourcePeakNits = dynamicPeakNits,
+                    sourcePeakNits = toneMetrics.effectivePeakNits,
                     transferEncoding = transferEncoding,
+                    exposureScale = toneMetrics.exposureScale,
                 )
                 LosslessPngEncoder.encodeRgb8SrgbRows(
                     width = width,
@@ -422,7 +541,7 @@ object HdrColorPipeline {
                 directBuffer.rewind()
                 val shortBuf = directBuffer.asShortBuffer()
                 val rowHalf = ShortArray(width * 4)
-                val dynamicPeakNits = measureDynamicPeakNitsFromF16Buffer(
+                val toneMetrics = measureFrameToneMetricsFromF16Buffer(
                     shortBuf = shortBuf,
                     width = width,
                     height = height,
@@ -431,7 +550,10 @@ object HdrColorPipeline {
                     fallbackPeakNits = sourcePeakNits,
                 )
                 shortBuf.rewind()
-                val scaleByPqLut = buildBt2390ScaleLutByPq(sourcePeakNits = dynamicPeakNits)
+                val scaleByPqLut = buildBt2390ScaleLutByPq(
+                    sourcePeakNits = toneMetrics.effectivePeakNits,
+                    exposureScale = toneMetrics.exposureScale,
+                )
                 LosslessPngEncoder.encodeRgb8SrgbRows(
                     width = width,
                     height = height,
@@ -455,14 +577,14 @@ object HdrColorPipeline {
         }
     }
 
-    private fun measureDynamicPeakNitsFrom10BitBuffer(
+    private fun measureFrameToneMetricsFrom10BitBuffer(
         intBuf: IntBuffer,
         width: Int,
         height: Int,
         rowBuf: IntArray,
         transferEncoding: HdrTransferEncoding,
         fallbackPeakNits: Float,
-    ): Float {
+    ): FrameToneMetrics {
         val histogram = IntArray(1024)
         var totalSamples = 0
         for (y in 0 until height) {
@@ -486,7 +608,7 @@ object HdrColorPipeline {
                 x += DYNAMIC_PEAK_SAMPLE_STRIDE
             }
         }
-        return resolveDynamicPeakNitsFromHistogram(
+        return resolveFrameToneMetricsFromHistogram(
             histogram10Bit = histogram,
             totalSamples = totalSamples,
             transferEncoding = transferEncoding,
@@ -494,14 +616,14 @@ object HdrColorPipeline {
         )
     }
 
-    private fun measureDynamicPeakNitsFromF16Buffer(
+    private fun measureFrameToneMetricsFromF16Buffer(
         shortBuf: ShortBuffer,
         width: Int,
         height: Int,
         rowBuf: ShortArray,
         transferEncoding: HdrTransferEncoding,
         fallbackPeakNits: Float,
-    ): Float {
+    ): FrameToneMetrics {
         val histogram = IntArray(1024)
         var totalSamples = 0
         for (y in 0 until height) {
@@ -529,7 +651,7 @@ object HdrColorPipeline {
                 x += DYNAMIC_PEAK_SAMPLE_STRIDE
             }
         }
-        return resolveDynamicPeakNitsFromHistogram(
+        return resolveFrameToneMetricsFromHistogram(
             histogram10Bit = histogram,
             totalSamples = totalSamples,
             transferEncoding = transferEncoding,
