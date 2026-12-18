@@ -156,6 +156,8 @@ private fun AudioPreferencesScreenContent(
                     isChecked = state.preferences.enableSmartAudioProcessing,
                     onClick = { onAction(AudioPreferencesUiEvent.ToggleSmartAudioProcessing) },
                 )
+                val minCenterMixDb = PlayerPreferences.MIN_CENTER_MIX_LEVEL_DB.toFloat()
+                val maxCenterMixDb = PlayerPreferences.MAX_CENTER_MIX_LEVEL_DB.toFloat()
                 PreferenceSlider(
                     title = stringResource(id = R.string.downmix_center_mix_level),
                     description = stringResource(
@@ -164,8 +166,7 @@ private fun AudioPreferencesScreenContent(
                     ),
                     icon = NextIcons.Audio,
                     value = state.preferences.centerMixLevelDb.toFloat(),
-                    valueRange =
-                        PlayerPreferences.MIN_CENTER_MIX_LEVEL_DB.toFloat()..PlayerPreferences.MAX_CENTER_MIX_LEVEL_DB.toFloat(),
+                    valueRange = minCenterMixDb..maxCenterMixDb,
                     onValueChange = {
                         onAction(
                             AudioPreferencesUiEvent.UpdateCenterMixLevel(

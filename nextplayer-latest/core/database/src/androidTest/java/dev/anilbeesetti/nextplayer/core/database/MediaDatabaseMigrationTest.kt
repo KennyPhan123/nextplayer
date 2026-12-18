@@ -242,60 +242,68 @@ class MediaDatabaseMigrationTest {
     }
 
     @Test
-    fun migrate13To14_preservesUniformZoomOnBothAxes() {
+    fun migrate13To14_preservesItemsAndAllowsRepeatedUris() {
         helper.createDatabase(
-            name = "zoom-migration",
+            name = TEST_DB,
             version = 13,
-        ).apply {
-            execSQL(
-                "INSERT INTO media_state " +
-                    "(uri, playback_position, external_subs, video_scale, subtitle_delay, subtitle_speed) " +
-                    "VALUES ('content://video/one', 123, '', 1.5, 0, 1)",
+        ).use { db ->
+            db.execSQL(
+                "INSERT INTO playlist (id, name, created_at, type) VALUES (1, 'Events', 100, 'M3U_URL')",
             )
-            close()
+            db.execSQL(
+                """
+                INSERT INTO playlist_item
+                    (playlist_id, uri, position, title, tvg_logo, duration, group_title, last_played_at)
+                VALUES (1, 'https://example.com/live.m3u8', 0, 'Event 1', 'logo.png', 42, 'Sports', 123)
+                """.trimIndent(),
+            )
         }
+
         helper.runMigrationsAndValidate(
-            name = "zoom-migration",
+            name = TEST_DB,
             version = 14,
             validateDroppedTables = true,
             MediaDatabase.MIGRATION_13_14,
         ).use { db ->
-            db.query("SELECT video_scale, video_scale_y FROM media_state").use { cursor ->
-                check(cursor.moveToFirst())
-                assertEquals(
-                    1.5f,
-                    cursor.getFloat(0),
-                )
-                assertEquals(
-                    1.5f,
-                    cursor.getFloat(1),
-                )
-            }
-        }
-    }
-
-    @Test
-    fun migrate14To15_addsNullableTitleColumn() {
-        helper.createDatabase(
-            name = "title-migration",
-            version = 14,
-        ).apply {
-            execSQL(
-                "INSERT INTO media_state " +
-                    "(uri, playback_position, external_subs, video_scale, video_scale_y, subtitle_delay, subtitle_speed) " +
-                    "VALUES ('https://pixeldrain.com/api/file/eXr4nikk?download', 100, '', 1, 1, 0, 1)",
+            db.execSQL(
+                """
+                INSERT INTO playlist_item (playlist_id, uri, position, title, duration)
+                VALUES (1, 'https://example.com/live.m3u8', 1, 'Event 3', -1)
+                """.trimIndent(),
             )
-            close()
-        }
-        helper.runMigrationsAndValidate(
-            name = "title-migration",
-            version = 15,
-            validateDroppedTables = true,
-            MediaDatabase.MIGRATION_14_15,
-        ).use { db ->
-            db.query("SELECT title FROM media_state").use { cursor ->
+            db.query("SELECT * FROM playlist_item ORDER BY position").use { cursor ->
+                assertEquals(
+                    2,
+                    cursor.count,
+                )
                 check(cursor.moveToFirst())
-                assertTrue(cursor.isNull(0))
+                val firstId = cursor.getLong(cursor.getColumnIndexOrThrow("id"))
+                assertEquals(
+                    "Event 1",
+                    cursor.getString(cursor.getColumnIndexOrThrow("title")),
+                )
+                assertEquals(
+                    "logo.png",
+                    cursor.getString(cursor.getColumnIndexOrThrow("tvg_logo")),
+                )
+                assertEquals(
+                    42,
+                    cursor.getInt(cursor.getColumnIndexOrThrow("duration")),
+                )
+                assertEquals(
+                    "Sports",
+                    cursor.getString(cursor.getColumnIndexOrThrow("group_title")),
+                )
+                assertEquals(
+                    123L,
+                    cursor.getLong(cursor.getColumnIndexOrThrow("last_played_at")),
+                )
+                check(cursor.moveToNext())
+                assertTrue(cursor.getLong(cursor.getColumnIndexOrThrow("id")) != firstId)
+                assertEquals(
+                    "Event 3",
+                    cursor.getString(cursor.getColumnIndexOrThrow("title")),
+                )
             }
         }
     }

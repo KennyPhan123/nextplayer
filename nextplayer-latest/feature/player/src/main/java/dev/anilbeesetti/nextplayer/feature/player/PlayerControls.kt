@@ -18,6 +18,7 @@ import androidx.media3.ui.compose.state.ProgressStateWithTickInterval
 import dev.anilbeesetti.nextplayer.core.model.ControlButtonsPosition
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.feature.player.extensions.nameRes
+import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.state.ChaptersState
 import dev.anilbeesetti.nextplayer.feature.player.state.ControlsVisibilityState
 import dev.anilbeesetti.nextplayer.feature.player.state.SeekGestureState
@@ -29,7 +30,6 @@ import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayView
 import dev.anilbeesetti.nextplayer.feature.player.ui.controls.ControlsBottomView
 import dev.anilbeesetti.nextplayer.feature.player.ui.controls.ControlsMiddleView
 import dev.anilbeesetti.nextplayer.feature.player.ui.controls.ControlsTopView
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -38,6 +38,7 @@ fun PlayerControls(
     title: String,
     playerPreferences: PlayerPreferences,
     videoDecoderMode: DecoderMode?,
+    inlineActionCount: Int,
     controlsVisibilityState: ControlsVisibilityState,
     seekGestureState: SeekGestureState,
     videoZoomAndContentScaleState: VideoZoomAndContentScaleState,
@@ -52,6 +53,7 @@ fun PlayerControls(
     onQuickScreenshotClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     middleControlsModifier: Modifier = Modifier,
+    dynamicRangeLabelRes: Int? = null,
 ) {
     Box(
         modifier = modifier.fillMaxSize(),
@@ -65,11 +67,14 @@ fun PlayerControls(
             ) {
                 ControlsTopView(
                     title = title,
+                    dynamicRangeLabelRes = dynamicRangeLabelRes,
                     videoDecoderMode = videoDecoderMode,
+                    inlineActionCount = inlineActionCount,
                     onDecoderClick = { onShowOverlay(OverlayView.DECODER_SELECTOR) },
                     onAudioClick = { onShowOverlay(OverlayView.AUDIO_SELECTOR) },
                     onSubtitleClick = { onShowOverlay(OverlayView.SUBTITLE_SELECTOR) },
                     onPlaylistClick = { onShowOverlay(OverlayView.PLAYLIST) },
+                    onMoreClick = { onShowOverlay(OverlayView.MORE_OPTIONS) },
                     onBackClick = onBackClick,
                 )
             }

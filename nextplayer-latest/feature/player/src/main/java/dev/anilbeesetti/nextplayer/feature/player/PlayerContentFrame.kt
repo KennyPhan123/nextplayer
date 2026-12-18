@@ -2,13 +2,17 @@ package dev.anilbeesetti.nextplayer.feature.player
 
 import android.graphics.Rect
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -18,8 +22,11 @@ import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.modifiers.resizeWithContentScale
 import androidx.media3.ui.compose.state.rememberPresentationState
+import dev.anilbeesetti.nextplayer.core.model.VideoContentScale
 import dev.anilbeesetti.nextplayer.feature.player.extensions.toContentScale
+import dev.anilbeesetti.nextplayer.feature.player.state.CuesState
 import dev.anilbeesetti.nextplayer.feature.player.state.PictureInPictureState
+import dev.anilbeesetti.nextplayer.feature.player.state.SubtitlePositionState
 import dev.anilbeesetti.nextplayer.feature.player.state.VideoZoomAndContentScaleState
 import dev.anilbeesetti.nextplayer.feature.player.ui.ShutterView
 import dev.anilbeesetti.nextplayer.feature.player.ui.SubtitleConfiguration
@@ -33,22 +40,46 @@ fun PlayerContentFrame(
     pictureInPictureState: PictureInPictureState,
     videoZoomAndContentScaleState: VideoZoomAndContentScaleState,
     subtitleConfiguration: SubtitleConfiguration,
+    cuesState: CuesState,
+    subtitlePositionState: SubtitlePositionState,
+    videoVisible: Boolean = true,
+    displayAspectRatio: Float? = null,
 ) {
     val presentationState = rememberPresentationState(player = player)
-    val sourceSizeDp = presentationState.videoSizeDp?.let { size ->
-        size.copy(
-            width = with(LocalDensity.current) { size.width.toDp().value },
-            height = with(LocalDensity.current) { size.height.toDp().value },
+    val isInPictureInPictureMode = pictureInPictureState.isInPictureInPictureMode
+    val videoContentScale = videoZoomAndContentScaleState.videoContentScale
+    val constrainOriginalSize = isInPictureInPictureMode &&
+        videoContentScale == VideoContentScale.HUNDRED_PERCENT
+    val videoContentModifier = Modifier
+        .resizeWithContentScale(
+            contentScale = if (constrainOriginalSize) {
+                ContentScale.Inside
+            } else {
+                videoContentScale.toContentScale()
+            },
+            sourceSizeDp = presentationState.videoSizeDp?.let { size ->
+                size.copy(
+                    width = with(LocalDensity.current) {
+                        (
+                            displayAspectRatio?.let {
+                                size.height * it
+                            } ?: size.width
+                            ).toDp().value
+                    },
+                    height = with(LocalDensity.current) { size.height.toDp().value },
+                )
+            },
         )
+    val videoTransformModifier = Modifier.graphicsLayer {
+        scaleX = videoZoomAndContentScaleState.zoomX
+        scaleY = videoZoomAndContentScaleState.zoomY
+        translationX = videoZoomAndContentScaleState.offset.x
+        translationY = videoZoomAndContentScaleState.offset.y
     }
-
+    val videoModifier = videoContentModifier.then(videoTransformModifier)
     Box(modifier.fillMaxSize()) {
-        val videoModifier = Modifier
-            .resizeWithContentScale(
-                contentScale = videoZoomAndContentScaleState.videoContentScale.toContentScale(),
-                sourceSizeDp = sourceSizeDp,
-            )
-            .onGloballyPositioned {
+        if (videoVisible) {
+            val surfaceModifier = videoModifier.onGloballyPositioned {
                 val bounds = it.boundsInWindow()
                 val rect = Rect(
                     bounds.left.toInt(),
@@ -56,58 +87,45 @@ fun PlayerContentFrame(
                     bounds.right.toInt(),
                     bounds.bottom.toInt(),
                 )
-                pictureInPictureState.setVideoViewRect(rect = rect)
+                pictureInPictureState.setVideoViewRect(rect)
             }
-            .graphicsLayer {
-                scaleX = videoZoomAndContentScaleState.zoomX
-                scaleY = videoZoomAndContentScaleState.zoomY
-                translationX = videoZoomAndContentScaleState.offset.x
-                translationY = videoZoomAndContentScaleState.offset.y
-            }
-
-        // Keep PlayerSurface in a single composition slot so toggling pinToVideo live
-        // never detaches or recreates the SurfaceView during playback.
-        Box(modifier = videoModifier) {
             PlayerSurface(
                 player = player,
+                modifier = surfaceModifier,
                 surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                modifier = Modifier.fillMaxSize(),
             )
-            if (subtitleConfiguration.pinToVideo) {
-                SubtitleView(
-                    modifier = Modifier.fillMaxSize(),
-                    player = player,
-                    isInPictureInPictureMode = pictureInPictureState.isInPictureInPictureMode,
-                    configuration = subtitleConfiguration,
-                )
-            }
         }
 
-        if (!subtitleConfiguration.pinToVideo) {
-            val videoAspectRatio = sourceSizeDp?.let { size ->
-                if (size.height > 0f) size.width / size.height else null
-            }
+        AnimatedVisibility(
+            visible =
+                subtitleConfiguration.controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
             Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                SubtitleView(
-                    modifier = if (videoAspectRatio != null && videoAspectRatio > 0f) {
-                        Modifier.aspectRatio(
-                            ratio = videoAspectRatio,
-                            matchHeightConstraintsFirst = true,
-                        )
-                    } else {
-                        Modifier.fillMaxSize()
-                    },
-                    player = player,
-                    isInPictureInPictureMode = pictureInPictureState.isInPictureInPictureMode,
-                    configuration = subtitleConfiguration,
-                )
-            }
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.3f)),
+            )
         }
+        SubtitleView(
+            modifier = if (subtitleConfiguration.pinToVideo) {
+                videoTransformModifier
+            } else {
+                Modifier
+            },
+            bitmapModifier = if (subtitleConfiguration.pinToVideo) {
+                videoModifier
+            } else {
+                videoContentModifier
+            },
+            cuesState = cuesState,
+            positionState = subtitlePositionState,
+            isInPictureInPictureMode = isInPictureInPictureMode,
+            configuration = subtitleConfiguration,
+        )
 
-        if (presentationState.coverSurface) {
+        if (videoVisible && presentationState.coverSurface) {
             ShutterView()
         }
     }

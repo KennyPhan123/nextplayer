@@ -61,8 +61,10 @@ class LocalMediaRepositoryTest {
             ),
         )
         val mediaService = object : MediaService {
-            override fun observeFolders(folderPath: String?) = flowOf(value = emptyList<MediaFolder>())
-            override fun observeVideos(folderPath: String?) = flowOf(value = emptyList<MediaVideo>())
+            override fun observeFolders(folderPath: String?) =
+                flowOf(value = emptyList<MediaFolder>())
+            override fun observeVideos(folderPath: String?) =
+                flowOf(value = emptyList<MediaVideo>())
             override fun observeTrashVideos() = observeVideos(folderPath = null)
             override suspend fun fetchFolders(folderPath: String?) = emptyList<MediaFolder>()
             override suspend fun fetchVideos(folderPath: String?) = emptyList<MediaVideo>()
@@ -173,6 +175,28 @@ class LocalMediaRepositoryTest {
             dao.get(uri = networkUri)?.lastPlayedTime,
         )
 
+        repository.removeFromPlaybackHistory(
+            uris = listOf(
+                "content://new",
+                networkUri,
+            ),
+        )
+        assertEquals(
+            listOf(
+                adHocUri,
+                "content://watched",
+            ),
+            repository.observePlaybackHistory().first().map { it.uriString },
+        )
+        assertEquals(
+            400L,
+            dao.get(uri = "content://new")?.playbackPosition,
+        )
+        assertEquals(
+            2_000L,
+            dao.get(uri = networkUri)?.duration,
+        )
+
         preferences.update { it.copy(isHistoryPaused = true) }
         repository.clearPlaybackHistory()
         repository.updateMediumLastPlayedTime(
@@ -224,8 +248,10 @@ class LocalMediaRepositoryTest {
             ),
         )
         val mediaService = object : MediaService {
-            override fun observeFolders(folderPath: String?) = flowOf(value = emptyList<MediaFolder>())
-            override fun observeVideos(folderPath: String?) = flowOf(value = emptyList<MediaVideo>())
+            override fun observeFolders(folderPath: String?) =
+                flowOf(value = emptyList<MediaFolder>())
+            override fun observeVideos(folderPath: String?) =
+                flowOf(value = emptyList<MediaVideo>())
             override fun observeTrashVideos() = observeVideos(folderPath = null)
             override suspend fun fetchFolders(folderPath: String?) = emptyList<MediaFolder>()
             override suspend fun fetchVideos(folderPath: String?) = emptyList<MediaVideo>()

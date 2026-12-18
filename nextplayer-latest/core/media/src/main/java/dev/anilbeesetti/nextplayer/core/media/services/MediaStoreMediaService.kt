@@ -8,10 +8,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
 import dev.anilbeesetti.nextplayer.core.common.extensions.VIDEO_COLLECTION_URI
 import dev.anilbeesetti.nextplayer.core.common.extensions.prettyName
+import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +44,10 @@ class MediaStoreMediaService(
     private val context: Context,
     @Named(DiQualifiers.APPLICATION_SCOPE) private val applicationScope: CoroutineScope,
 ) : MediaService {
+
+    private data class MetadataKey(val uri: Uri, val size: Long, val modified: Long)
+    private data class VideoMetadata(val duration: Long, val width: Int, val height: Int)
+    private val missingMetadata = LruCache<MetadataKey, VideoMetadata>(256)
 
     companion object {
         private const val OBSERVER_DEBOUNCE_MS = 250L
@@ -119,28 +125,30 @@ class MediaStoreMediaService(
         .flowOn(Dispatchers.IO)
         .distinctUntilChanged()
 
-    override suspend fun fetchFolders(folderPath: String?): List<MediaFolder> = withContext(Dispatchers.IO) {
-        val videos = fetchVideos(folderPath = folderPath)
+    override suspend fun fetchFolders(folderPath: String?): List<MediaFolder> =
+        withContext(Dispatchers.IO) {
+            val videos = fetchVideos(folderPath = folderPath)
 
-        val videosByFolder = videos.groupBy { File(it.path).parentFile }
+            val videosByFolder = videos.groupBy { File(it.path).parentFile }
 
-        return@withContext videosByFolder.mapNotNull { (folder, folderVideos) ->
-            folder?.let {
-                MediaFolder(
-                    path = it.path,
-                    name = it.prettyName,
-                    dateModified =
-                        folderVideos.maxOfOrNull { video -> video.dateModified } ?: 0L,
-                    totalSize = folderVideos.sumOf { video -> video.size },
-                    totalDuration = folderVideos.sumOf { video -> video.duration },
-                    videosCount = folderVideos.size,
-                    foldersCount = 0,
-                )
+            return@withContext videosByFolder.mapNotNull { (folder, folderVideos) ->
+                folder?.let {
+                    MediaFolder(
+                        path = it.path,
+                        name = it.prettyName,
+                        dateModified =
+                            folderVideos.maxOfOrNull { video -> video.dateModified } ?: 0L,
+                        totalSize = folderVideos.sumOf { video -> video.size },
+                        totalDuration = folderVideos.sumOf { video -> video.duration },
+                        videosCount = folderVideos.size,
+                        foldersCount = 0,
+                    )
+                }
             }
         }
-    }
 
-    override suspend fun fetchVideos(folderPath: String?): List<MediaVideo> = withContext(Dispatchers.IO) { queryVideos(folderPath = folderPath) }
+    override suspend fun fetchVideos(folderPath: String?): List<MediaVideo> =
+        withContext(Dispatchers.IO) { queryVideos(folderPath = folderPath) }
 
     override suspend fun findVideo(uri: Uri): MediaVideo? = withContext(Dispatchers.IO) {
         return@withContext try {
@@ -323,6 +331,58 @@ class MediaStoreMediaService(
             size = getLong(sizeIndex),
             dateModified = getLong(dateModifiedIndex),
             dateAdded = getLong(dateAddedIndex),
+        ).withMissingMetadata()
+    }
+
+    private fun MediaVideo.withMissingMetadata(): MediaVideo {
+        // shortcut: probe on IO; use background indexing if incomplete files slow initial scans.
+        // Android's AVI duration estimate can be wrong for interleaved/VBR audio.
+        val preferProbeDuration = File(path).extension.equals(
+            "avi",
+            ignoreCase = true,
+        )
+        if (!preferProbeDuration && duration > 0 && width > 0 && height > 0) return this
+        val key = MetadataKey(
+            uri,
+            size,
+            dateModified,
+        )
+        val metadata = synchronized(missingMetadata) {
+            missingMetadata.get(key) ?: try {
+                context.contentResolver.openFileDescriptor(
+                    uri,
+                    "r",
+                )?.use { descriptor ->
+                    val info = MediaInfoBuilder().from(descriptor).build() ?: return@use null
+                    try {
+                        VideoMetadata(
+                            duration = info.duration.coerceAtLeast(0),
+                            width = info.videoStream?.frameWidth ?: 0,
+                            height = info.videoStream?.frameHeight ?: 0,
+                        ).also {
+                            if (it.duration > 0 && it.width > 0 && it.height > 0) {
+                                missingMetadata.put(
+                                    key,
+                                    it,
+                                )
+                            }
+                        }
+                    } finally {
+                        info.release()
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return this
+        return copy(
+            duration = if (preferProbeDuration && metadata.duration > 0) {
+                metadata.duration
+            } else {
+                duration.takeIf { it > 0 } ?: metadata.duration
+            },
+            width = width.takeIf { it > 0 } ?: metadata.width,
+            height = height.takeIf { it > 0 } ?: metadata.height,
         )
     }
 }

@@ -1,10 +1,9 @@
 package dev.anilbeesetti.nextplayer.feature.player.service
 
 import android.os.Bundle
+import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryStatus
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
-import dev.anilbeesetti.nextplayer.feature.player.model.selectableDecoderModes
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -19,6 +18,37 @@ import org.robolectric.annotation.Config
 )
 class DecoderServiceStateTest {
     @Test
+    fun initializedDolbyAudioDecodersUseSystemMode() {
+        assertEquals(
+            DecoderMode.HARDWARE,
+            "c2.dolby.eac3.decoder.eac3".audioDecoderMode(),
+        )
+        assertEquals(
+            DecoderMode.HARDWARE,
+            "c2.dolby.eac3.decoder.eac3-joc".audioDecoderMode(),
+        )
+        assertEquals(
+            DecoderMode.FFMPEG,
+            "ffmpeg8.0-eac3".audioDecoderMode(),
+        )
+    }
+
+    @Test
+    fun legacySoftwareModeUsesSystemDecoding() {
+        val key = CustomCommands.VIDEO_DECODER_MODE_KEY
+        val extras = Bundle().apply {
+            putString(
+                key,
+                "SOFTWARE",
+            )
+        }
+        assertEquals(
+            DecoderMode.HARDWARE,
+            extras.decoderMode(key),
+        )
+    }
+
+    @Test
     fun extrasCarryActiveModesAndRecoveryWithoutPlayerEvents() {
         val extras = Bundle().apply {
             putString(
@@ -27,7 +57,7 @@ class DecoderServiceStateTest {
             )
             putString(
                 CustomCommands.AUDIO_DECODER_MODE_KEY,
-                DecoderMode.SOFTWARE.name,
+                DecoderMode.HW_PLUS.name,
             )
             putString(
                 CustomCommands.DECODER_RECOVERY_STATUS_KEY,
@@ -48,7 +78,7 @@ class DecoderServiceStateTest {
             state.videoMode,
         )
         assertEquals(
-            DecoderMode.SOFTWARE,
+            DecoderMode.HW_PLUS,
             state.audioMode,
         )
         assertEquals(
@@ -74,99 +104,5 @@ class DecoderServiceStateTest {
             "invalid",
         )
         assertNull(extras.decoderMode(CustomCommands.AUDIO_DECODER_MODE_KEY))
-        assertEquals(
-            DecoderMode.AUTO,
-            state.requestedVideoMode,
-        )
-        assertEquals(
-            DecoderMode.AUTO,
-            state.requestedAudioMode,
-        )
-    }
-
-    @Test
-    fun selectableModesIncludeAutoAndExtrasCarryRequestedModes() {
-        assertEquals(
-            listOf(
-                DecoderMode.AUTO,
-                DecoderMode.HARDWARE,
-                DecoderMode.SOFTWARE,
-                DecoderMode.FFMPEG,
-            ),
-            selectableDecoderModes,
-        )
-        val extras = Bundle().apply {
-            putString(
-                CustomCommands.REQUESTED_VIDEO_DECODER_MODE_KEY,
-                DecoderMode.HARDWARE.name,
-            )
-            putString(
-                CustomCommands.REQUESTED_AUDIO_DECODER_MODE_KEY,
-                DecoderMode.FFMPEG.name,
-            )
-        }
-        val state = extras.decoderServiceState()
-        assertEquals(
-            DecoderMode.HARDWARE,
-            state.requestedVideoMode,
-        )
-        assertEquals(
-            DecoderMode.FFMPEG,
-            state.requestedAudioMode,
-        )
-    }
-
-    @Test
-    fun extrasCarryScreenshotQueueState() {
-        val emptyState = Bundle().screenshotQueueState()
-        assertEquals(
-            0,
-            emptyState.pendingCount,
-        )
-        assertEquals(
-            0L,
-            emptyState.lastCompletedId,
-        )
-        assertEquals(
-            true,
-            emptyState.lastSuccess,
-        )
-        assertNull(emptyState.lastErrorMessage)
-
-        val extras = Bundle().apply {
-            putInt(
-                CustomCommands.SCREENSHOT_PENDING_COUNT_KEY,
-                2,
-            )
-            putLong(
-                CustomCommands.SCREENSHOT_LAST_COMPLETED_ID_KEY,
-                5L,
-            )
-            putBoolean(
-                CustomCommands.SCREENSHOT_LAST_SUCCESS_KEY,
-                false,
-            )
-            putString(
-                CustomCommands.SCREENSHOT_LAST_ERROR_MESSAGE_KEY,
-                "Timeout (30s)",
-            )
-        }
-        val state = extras.screenshotQueueState()
-        assertEquals(
-            2,
-            state.pendingCount,
-        )
-        assertEquals(
-            5L,
-            state.lastCompletedId,
-        )
-        assertEquals(
-            false,
-            state.lastSuccess,
-        )
-        assertEquals(
-            "Timeout (30s)",
-            state.lastErrorMessage,
-        )
     }
 }

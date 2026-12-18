@@ -412,7 +412,8 @@ private fun probeHttpHeaders(
     return null
 }
 
-private fun isGenericStreamName(name: String): Boolean = name.lowercase(Locale.ROOT) in GENERIC_STREAM_SEGMENTS
+private fun isGenericStreamName(name: String): Boolean =
+    name.lowercase(Locale.ROOT) in GENERIC_STREAM_SEGMENTS
 
 private fun parseQueryParameters(rawQuery: String): List<Pair<String, String>> {
     if (rawQuery.isBlank()) return emptyList()

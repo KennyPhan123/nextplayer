@@ -60,66 +60,69 @@ class PlaylistCompletionTest {
     }
 
     @Test
-    fun repeatOffClosesOnlyAfterLastExplicitPlaylistItemWithAutoplayOff() = withPlaylist(LoopMode.OFF) {
-            activity,
-            player,
-            uris,
-        ->
-        onMain { player.seekTo(59_500) }
-        await(description = "second selected item") {
-            player.currentMediaItem?.mediaId == uris[1].toString() &&
-                player.isPlaying
+    fun repeatOffClosesOnlyAfterLastExplicitPlaylistItemWithAutoplayOff() =
+        withPlaylist(LoopMode.OFF) {
+                activity,
+                player,
+                uris,
+            ->
+            onMain { player.seekTo(59_500) }
+            await(description = "second selected item") {
+                player.currentMediaItem?.mediaId == uris[1].toString() &&
+                    player.isPlaying
+            }
+            onMain { assertFalse(activity.isFinishing) }
+            onMain { player.seekTo(59_500) }
+            await(description = "activity closing after entire playlist") { activity.isDestroyed }
         }
-        onMain { assertFalse(activity.isFinishing) }
-        onMain { player.seekTo(59_500) }
-        await(description = "activity closing after entire playlist") { activity.isDestroyed }
-    }
 
     @Test
-    fun repeatOneStillRepeatsCurrentExplicitPlaylistItemWithAutoplayOff() = withPlaylist(LoopMode.ONE) {
-            activity,
-            player,
-            uris,
-        ->
-        var repeated = false
-        onMain {
-            player.addListener(object : Player.Listener {
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) repeated = true
-                }
-            })
-            player.seekTo(59_500)
+    fun repeatOneStillRepeatsCurrentExplicitPlaylistItemWithAutoplayOff() =
+        withPlaylist(LoopMode.ONE) {
+                activity,
+                player,
+                uris,
+            ->
+            var repeated = false
+            onMain {
+                player.addListener(object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) repeated = true
+                    }
+                })
+                player.seekTo(59_500)
+            }
+            await(description = "current item repeating") { repeated && player.isPlaying }
+            onMain {
+                assertEquals(
+                    uris[0].toString(),
+                    player.currentMediaItem?.mediaId,
+                )
+                assertFalse(activity.isFinishing)
+            }
         }
-        await(description = "current item repeating") { repeated && player.isPlaying }
-        onMain {
-            assertEquals(
-                uris[0].toString(),
-                player.currentMediaItem?.mediaId,
-            )
-            assertFalse(activity.isFinishing)
-        }
-    }
 
     @Test
-    fun replacingExplicitPlaylistWithAutomaticQueueRestoresAutoplayOff() = withPlaylist(LoopMode.OFF) {
-            activity,
-            player,
-            uris,
-        ->
-        onMain {
-            // Opening a single folder video supplies an unmarked queue for manual next/previous navigation.
-            player.setMediaItems(
-                uris.map { MediaItem.Builder().setUri(it).setMediaId(it.toString()).build() },
-            )
-            player.prepare()
-            player.play()
+    fun replacingExplicitPlaylistWithAutomaticQueueRestoresAutoplayOff() =
+        withPlaylist(LoopMode.OFF) {
+                activity,
+                player,
+                uris,
+            ->
+            onMain {
+                // Opening a single folder video supplies an unmarked queue for manual next/previous navigation.
+                player.setMediaItems(
+                    uris.map { MediaItem.Builder().setUri(it).setMediaId(it.toString()).build() },
+                )
+                player.prepare()
+                player.play()
+            }
+            await(description = "automatic folder queue playback") { player.isPlaying }
+            onMain { player.seekTo(59_500) }
+            await(description = "activity closing after first automatic queue item") {
+                activity.isDestroyed
+            }
         }
-        await(description = "automatic folder queue playback") { player.isPlaying }
-        onMain { player.seekTo(59_500) }
-        await(description = "activity closing after first automatic queue item") {
-            activity.isDestroyed
-        }
-    }
 
     private fun withPlaylist(
         loopMode: LoopMode,
@@ -166,6 +169,10 @@ class PlaylistCompletionTest {
                 .putParcelableArrayListExtra(
                     PlayerApi.API_PLAYLIST,
                     ArrayList(uris),
+                )
+                .putExtra(
+                    "video_list_is_explicit",
+                    true,
                 )
             onMain { context.startActivity(intent) }
             await(description = "player activity to resume") {

@@ -29,6 +29,7 @@ fun EntryProviderScope<NavKey>.mediaNavGraph(context: Context, backStack: NavBac
     searchEntry(
         onNavigateUp = { backStack.removeLastIfNotRoot() },
         onPlayVideo = { uri -> context.startPlayback(uri = uri) },
+        onPlayVideos = { uris -> context.startPlayback(uris = uris) },
         onFolderClick = backStack::navigateToMediaPickerScreen,
     )
 }
@@ -71,6 +72,10 @@ private fun Context.startPlayback(uri: Uri, playlist: List<Uri>?, grantReadPermi
         action = Intent.ACTION_VIEW
         data = uri
         playlist?.let {
+            putExtra(
+                "video_list_is_explicit",
+                true,
+            )
             putParcelableArrayListExtra(
                 PlayerApi.API_PLAYLIST,
                 ArrayList(it),

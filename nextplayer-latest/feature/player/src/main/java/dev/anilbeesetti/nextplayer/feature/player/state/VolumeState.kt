@@ -46,8 +46,8 @@ fun rememberVolumeState(
             player = player,
             context = context,
             showVolumePanelIfHeadsetIsOn = showVolumePanelIfHeadsetIsOn,
-            initialVolumeBoostEnabled = enableVolumeBoost,
             scope = scope,
+            initialVolumeBoostEnabled = enableVolumeBoost,
         )
     }
     LaunchedEffect(key1 = player) { volumeState.initialize() }
@@ -66,8 +66,8 @@ class VolumeState(
     private val player: Player?,
     private val context: Context,
     private val showVolumePanelIfHeadsetIsOn: Boolean,
-    initialVolumeBoostEnabled: Boolean = false,
     private val scope: CoroutineScope,
+    initialVolumeBoostEnabled: Boolean = false,
 ) {
     private val audioManager = getSystemService(
         context,
@@ -76,7 +76,9 @@ class VolumeState(
 
     private val systemMaxVolume: Int = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
-    private var isLoudnessGainSupported: Boolean by mutableStateOf(value = initialVolumeBoostEnabled)
+    private var isLoudnessGainSupported: Boolean by mutableStateOf(
+        value = initialVolumeBoostEnabled,
+    )
 
     private val maxBoostVolume: Int
         get() = systemMaxVolume * (MAX_VOLUME_PERCENTAGE_BOOST / MAX_VOLUME_PERCENTAGE_NORMAL - 1)
@@ -140,25 +142,26 @@ class VolumeState(
         )
     }
 
-    fun handleLifecycle(disposableEffectScope: DisposableEffectScope): DisposableEffectResult = with(receiver = disposableEffectScope) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == VOLUME_CHANGED_ACTION) {
-                    if (currentVolume <= systemMaxVolume) {
-                        currentVolume = audioManager.currentStreamVolume
-                        volumePercentage = calculateVolumePercentage()
+    fun handleLifecycle(disposableEffectScope: DisposableEffectScope): DisposableEffectResult =
+        with(receiver = disposableEffectScope) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action == VOLUME_CHANGED_ACTION) {
+                        if (currentVolume <= systemMaxVolume) {
+                            currentVolume = audioManager.currentStreamVolume
+                            volumePercentage = calculateVolumePercentage()
+                        }
                     }
                 }
             }
+
+            context.registerReceiver(
+                receiver,
+                IntentFilter(VOLUME_CHANGED_ACTION),
+            )
+
+            onDispose { context.unregisterReceiver(receiver) }
         }
-
-        context.registerReceiver(
-            receiver,
-            IntentFilter(VOLUME_CHANGED_ACTION),
-        )
-
-        onDispose { context.unregisterReceiver(receiver) }
-    }
 
     suspend fun initialize() {
         val player = player as? MediaController ?: return
@@ -232,7 +235,8 @@ class VolumeState(
         }
     }
 
-    private fun calculateVolumePercentage(): Int = (currentVolume.toFloat() / systemMaxVolume * MAX_VOLUME_PERCENTAGE_NORMAL).toInt()
+    private fun calculateVolumePercentage(): Int =
+        (currentVolume.toFloat() / systemMaxVolume * MAX_VOLUME_PERCENTAGE_NORMAL).toInt()
 
     private val AudioManager.currentStreamVolume: Int
         get() = getStreamVolume(AudioManager.STREAM_MUSIC)

@@ -86,7 +86,7 @@ class VideoFrameCapturer(
         isHdr: Boolean,
         hdrStaticInfo: ByteArray? = null,
         pngCompressionLevel: Int = PlayerPreferences.DEFAULT_SCREENSHOT_PNG_COMPRESSION,
-        dv7Fallback: Boolean,
+        dv7Fallback: Boolean = true,
         sampleMimeType: String? = null,
         codecs: String? = null,
     ): FrameCaptureResult = withContext(Dispatchers.IO) {

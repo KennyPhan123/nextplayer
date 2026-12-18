@@ -185,14 +185,15 @@ fun BoxScope.AudioTrackSelectorView(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+            val minCenterMixDb = PlayerPreferences.MIN_CENTER_MIX_LEVEL_DB.toFloat()
+            val maxCenterMixDb = PlayerPreferences.MAX_CENTER_MIX_LEVEL_DB.toFloat()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Slider(
                     value = centerMixLevelDb.toFloat(),
-                    valueRange =
-                        PlayerPreferences.MIN_CENTER_MIX_LEVEL_DB.toFloat()..PlayerPreferences.MAX_CENTER_MIX_LEVEL_DB.toFloat(),
+                    valueRange = minCenterMixDb..maxCenterMixDb,
                     onValueChange = { value ->
                         val rounded = value.roundToInt()
                         if (rounded != centerMixLevelDb) {

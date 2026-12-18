@@ -11,11 +11,11 @@ import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.model.Video
 import dev.anilbeesetti.nextplayer.core.model.VideoContentScale
 import dev.anilbeesetti.nextplayer.core.ui.base.MviViewModel
+import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
 import dev.anilbeesetti.nextplayer.feature.player.state.VideoZoomEvent
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +39,9 @@ class PlayerViewModel(
         val playInBackground: () -> Unit,
         val setVideoDecoderMode: (DecoderMode) -> Unit,
         val setAudioDecoderMode: (DecoderMode) -> Unit,
+        val setHdrEnabled: (Boolean) -> Unit,
         val tryDecoderFallback: () -> Unit,
+        val requestRename: () -> Unit,
     )
 
     private val stateInternal = MutableStateFlow(
@@ -65,11 +67,15 @@ class PlayerViewModel(
 
             is PlayerAction.SelectAudio -> output.selectAudio()
 
+            is PlayerAction.RequestRename -> output.requestRename()
+
             is PlayerAction.PlayInBackground -> output.playInBackground()
 
             is PlayerAction.SetVideoDecoderMode -> output.setVideoDecoderMode(action.mode)
 
             is PlayerAction.SetAudioDecoderMode -> output.setAudioDecoderMode(action.mode)
+
+            is PlayerAction.SetHdrEnabled -> output.setHdrEnabled(action.enabled)
 
             is PlayerAction.TryDecoderFallback -> output.tryDecoderFallback()
 
@@ -86,6 +92,8 @@ class PlayerViewModel(
             }
 
             is PlayerAction.UpdatePlayerBrightness -> updatePlayerBrightness(action.value)
+
+            is PlayerAction.UpdateSubtitleOffset -> updateSubtitleOffset(action.y)
 
             is PlayerAction.SetLoopMode -> setLoopMode(action.loopMode)
 
@@ -112,6 +120,12 @@ class PlayerViewModel(
 
     suspend fun getPlaylistFromUri(uri: Uri): List<Video> = getSortedPlaylistUseCase.invoke(uri)
 
+    internal fun onVideoRenamed(uri: Uri, title: String) {
+        stateInternal.update {
+            it.copy(renamedVideoTitles = it.renamedVideoTitles + (uri to title))
+        }
+    }
+
     private fun updateVideoZoom(
         uri: String,
         zoomX: Float,
@@ -129,6 +143,12 @@ class PlayerViewModel(
     private fun updatePlayerBrightness(value: Float) {
         viewModelScope.launch {
             preferencesRepository.updatePlayerPreferences { it.copy(playerBrightness = value) }
+        }
+    }
+
+    private fun updateSubtitleOffset(y: Float) {
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences { it.copy(subtitleOffsetY = y) }
         }
     }
 
@@ -269,20 +289,25 @@ data class PlayerUiState(
     val playWhenReady: Boolean = true,
     val decoderServiceState: DecoderServiceState = DecoderServiceState(),
     val screenshotQueueState: ScreenshotQueueState = ScreenshotQueueState(),
+    // shortcut: titles update only in the player UI until the session supports metadata-only edits.
+    val renamedVideoTitles: Map<Uri, String> = emptyMap(),
 )
 
 sealed interface PlayerAction {
     data object NavigateUp : PlayerAction
     data object SelectSubtitle : PlayerAction
     data object SelectAudio : PlayerAction
+    data object RequestRename : PlayerAction
     data object PlayInBackground : PlayerAction
     data class SetVideoDecoderMode(val mode: DecoderMode) : PlayerAction
     data class SetAudioDecoderMode(val mode: DecoderMode) : PlayerAction
+    data class SetHdrEnabled(val enabled: Boolean) : PlayerAction
     data object TryDecoderFallback : PlayerAction
     data class UpdateDecoderServiceState(val state: DecoderServiceState) : PlayerAction
     data class UpdateScreenshotQueueState(val state: ScreenshotQueueState) : PlayerAction
     data class UpdatePlayWhenReady(val playWhenReady: Boolean) : PlayerAction
     data class UpdatePlayerBrightness(val value: Float) : PlayerAction
+    data class UpdateSubtitleOffset(val y: Float) : PlayerAction
     data class SetLoopMode(val loopMode: LoopMode) : PlayerAction
     data object ToggleTimeDisplay : PlayerAction
     data class OnVideoZoomEvent(val event: VideoZoomEvent) : PlayerAction

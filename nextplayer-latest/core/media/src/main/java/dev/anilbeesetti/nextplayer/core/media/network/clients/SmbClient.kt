@@ -1,9 +1,11 @@
 package dev.anilbeesetti.nextplayer.core.media.network.clients
 
 import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.mserref.NtStatus
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
@@ -56,7 +58,6 @@ class SmbClient internal constructor(
                 value =
                     isServerRoot || (shareName.isNotEmpty() && !shareName.contains(char = '/')),
             ) { "Path must be / or just the share name (e.g. Media), without any folders." }
-            // Disable signing/encryption: avoids Key.getEncoded() crashes on Android.
             val config = SmbConfig.builder()
                 .withTimeout(
                     30,
@@ -90,16 +91,7 @@ class SmbClient internal constructor(
                     connection.effectivePort,
                 )
                 smbConnection = conn
-                val authContext = if (connection.isAnonymous) {
-                    AuthenticationContext.anonymous()
-                } else {
-                    AuthenticationContext(
-                        connection.username,
-                        connection.password.toCharArray(),
-                        null,
-                    )
-                }
-                val sess = conn.authenticate(authContext)
+                val sess = authenticate(conn = conn)
                 session = sess
                 if (isServerRoot) {
                     // Test enumeration as well as authentication before saving a server root.
@@ -116,6 +108,30 @@ class SmbClient internal constructor(
         }
     }
 
+    private fun authenticate(conn: Connection): Session {
+        if (!connection.isAnonymous) {
+            return conn.authenticate(
+                AuthenticationContext(
+                    connection.username,
+                    connection.password.toCharArray(),
+                    null,
+                ),
+            )
+        }
+
+        return try {
+            // SMBJ's anonymous exchange can leave SMB3 without a session key on Samba.
+            conn.authenticate(AuthenticationContext.guest())
+        } catch (error: SMBApiException) {
+            when (error.status) {
+                NtStatus.STATUS_LOGON_FAILURE, NtStatus.STATUS_ACCESS_DENIED ->
+                    conn.authenticate(AuthenticationContext.anonymous())
+
+                else -> throw error
+            }
+        }
+    }
+
     override suspend fun disconnect() = withContext(Dispatchers.IO) { closeResources() }
 
     private fun closeResources() {
@@ -129,33 +145,34 @@ class SmbClient internal constructor(
 
     override fun isConnected(): Boolean = session != null && smbConnection?.isConnected == true
 
-    override suspend fun listFiles(path: String): Result<List<NetworkFile>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val sess = session ?: error(message = "Not connected")
-            val relative = path.trim('/')
-            if (isServerRoot && relative.isEmpty()) return@runCatching listShares(sess)
-            val (selectedShare, sharePath) = shareAndPath(path = path)
-            (sess.connectShare(selectedShare) as DiskShare).use { share ->
-                share.list(smbPath(relative = sharePath)).mapNotNull { info ->
-                    val name = info.fileName
-                    if (name == "." || name == ".." ||
-                        name.endsWith(suffix = "$")
-                    ) {
-                        return@mapNotNull null
+    override suspend fun listFiles(path: String): Result<List<NetworkFile>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val sess = session ?: error(message = "Not connected")
+                val relative = path.trim('/')
+                if (isServerRoot && relative.isEmpty()) return@runCatching listShares(sess)
+                val (selectedShare, sharePath) = shareAndPath(path = path)
+                (sess.connectShare(selectedShare) as DiskShare).use { share ->
+                    share.list(smbPath(relative = sharePath)).mapNotNull { info ->
+                        val name = info.fileName
+                        if (name == "." || name == ".." ||
+                            name.endsWith(suffix = "$")
+                        ) {
+                            return@mapNotNull null
+                        }
+                        // FILE_ATTRIBUTE_DIRECTORY
+                        val isDirectory = info.fileAttributes and 0x10L != 0L
+                        NetworkFile(
+                            name = name,
+                            path = if (relative.isEmpty()) name else "$relative/$name",
+                            isDirectory = isDirectory,
+                            size = if (isDirectory) 0 else info.endOfFile,
+                            modified = info.lastWriteTime?.toEpochMillis(),
+                        )
                     }
-                    // FILE_ATTRIBUTE_DIRECTORY
-                    val isDirectory = info.fileAttributes and 0x10L != 0L
-                    NetworkFile(
-                        name = name,
-                        path = if (relative.isEmpty()) name else "$relative/$name",
-                        isDirectory = isDirectory,
-                        size = if (isDirectory) 0 else info.endOfFile,
-                        modified = info.lastWriteTime?.toEpochMillis(),
-                    )
                 }
             }
         }
-    }
 
     override suspend fun fileSize(path: String): Long = withContext(Dispatchers.IO) {
         runCatching {
@@ -172,58 +189,59 @@ class SmbClient internal constructor(
         }.getOrDefault(defaultValue = -1L)
     }
 
-    override suspend fun openStream(path: String, offset: Long): InputStream = withContext(Dispatchers.IO) {
-        if (!isConnected()) connect().getOrThrow()
-        val sess = session ?: error(message = "Not connected")
-        val (selectedShare, sharePath) = shareAndPath(path = path)
-        val share = sess.connectShare(selectedShare) as DiskShare
-        val file = try {
-            openReadFile(
-                share = share,
-                path = sharePath,
-            )
-        } catch (error: Throwable) {
-            runCatching { share.close() }
-            throw error
-        }
+    override suspend fun openStream(path: String, offset: Long): InputStream =
+        withContext(Dispatchers.IO) {
+            if (!isConnected()) connect().getOrThrow()
+            val sess = session ?: error(message = "Not connected")
+            val (selectedShare, sharePath) = shareAndPath(path = path)
+            val share = sess.connectShare(selectedShare) as DiskShare
+            val file = try {
+                openReadFile(
+                    share = share,
+                    path = sharePath,
+                )
+            } catch (error: Throwable) {
+                runCatching { share.close() }
+                throw error
+            }
 
-        val rawStream = object : InputStream() {
-            private var position = offset
+            val rawStream = object : InputStream() {
+                private var position = offset
 
-            override fun read(): Int {
-                val one = ByteArray(size = 1)
-                return if (read(
-                        one,
-                        0,
-                        1,
-                    ) == -1
-                ) {
-                    -1
-                } else {
-                    one[0].toInt() and 0xFF
+                override fun read(): Int {
+                    val one = ByteArray(size = 1)
+                    return if (read(
+                            one,
+                            0,
+                            1,
+                        ) == -1
+                    ) {
+                        -1
+                    } else {
+                        one[0].toInt() and 0xFF
+                    }
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val read = file.read(
+                        b,
+                        position,
+                        off,
+                        len,
+                    )
+                    if (read > 0) position += read
+                    return read
+                }
+
+                override fun close() {
+                    runCatching { file.close() }
+                    runCatching { share.close() }
                 }
             }
 
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                val read = file.read(
-                    b,
-                    position,
-                    off,
-                    len,
-                )
-                if (read > 0) position += read
-                return read
-            }
-
-            override fun close() {
-                runCatching { file.close() }
-                runCatching { share.close() }
-            }
+            // Wrap the stream in a 2MB buffer to drastically reduce SMB network requests
+            return@withContext rawStream.buffered(bufferSize = 2 * 1024 * 1024)
         }
-
-        // Wrap the stream in a 2MB buffer to drastically reduce SMB network requests
-        return@withContext rawStream.buffered(bufferSize = 2 * 1024 * 1024)
-    }
 
     private fun openReadFile(share: DiskShare, path: String) = share.openFile(
         smbPath(path.trim('/')),
@@ -251,25 +269,26 @@ class SmbClient internal constructor(
     }
 }
 
-private fun listSmbShares(session: Session): List<NetworkFile> = (session.connectShare("IPC$") as PipeShare).use { share ->
-    NamedPipe(
-        session,
-        share,
-        "srvsvc",
-    ).use { pipe ->
-        val transport = SMBTransport(pipe)
-        transport.bind(
-            Interface.SRVSVC_V3_0,
-            Interface.NDR_32BIT_V2,
-        )
-        ServerService(transport).shares1
-            .filter { it.type and 0xFFFF == 0 && !it.netName.endsWith(suffix = "$") }
-            .map {
-                NetworkFile(
-                    name = it.netName,
-                    path = it.netName,
-                    isDirectory = true,
-                )
-            }
+private fun listSmbShares(session: Session): List<NetworkFile> =
+    (session.connectShare("IPC$") as PipeShare).use { share ->
+        NamedPipe(
+            session,
+            share,
+            "srvsvc",
+        ).use { pipe ->
+            val transport = SMBTransport(pipe)
+            transport.bind(
+                Interface.SRVSVC_V3_0,
+                Interface.NDR_32BIT_V2,
+            )
+            ServerService(transport).shares1
+                .filter { it.type and 0xFFFF == 0 && !it.netName.endsWith(suffix = "$") }
+                .map {
+                    NetworkFile(
+                        name = it.netName,
+                        path = it.netName,
+                        isDirectory = true,
+                    )
+                }
+        }
     }
-}

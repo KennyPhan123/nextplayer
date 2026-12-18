@@ -1,5 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_export">Export settings</string>
+    <string name="settings_export_description">Save settings to a JSON file</string>
+    <string name="settings_import">Import settings</string>
+    <string name="settings_import_description">Restore settings from a JSON file</string>
+    <string name="settings_export_confirmation">Export application and player settings to a JSON file.</string>
+    <string name="settings_export_include_credentials">Include network connections and credentials</string>
+    <string name="settings_export_credentials_warning">The JSON file is not encrypted. It may contain passwords and SSH private keys. Keep it safe.</string>
+    <string name="settings_import_confirmation">Settings in this file will overwrite your current settings. Missing, deprecated, unknown or invalid items will be ignored. Network connections and credentials will also be imported if included.</string>
+    <string name="export_action">Export</string>
+    <string name="import_action">Import</string>
+    <string name="settings_export_success">Settings exported</string>
+    <string name="settings_export_failed">Could not export settings</string>
+    <string name="settings_import_success">Settings imported</string>
+    <string name="settings_import_failed">Could not finish importing settings. Please try again.</string>
+    <string name="settings_import_invalid">Could not read this file, or it contains no supported JSON settings</string>
     <string name="app_name" translatable="false">Next Player</string>
     <string name="about_description">Version, support, credits</string>
     <string name="about_name">About</string>
@@ -128,6 +143,8 @@
     <string name="subtitle_text_bold">Bold subtitle text</string>
     <string name="subtitle_text_bold_desc">Use bold text for subtitle</string>
     <string name="subtitle_text_size">Subtitle text size</string>
+    <string name="reset_subtitle_position">Reset subtitle position</string>
+    <string name="reset_subtitle_position_desc">Drag subtitles up or down while playing to move them</string>
     <string name="subtitle_desc">Subtitle appearance, playback options</string>
     <string name="subtitle_background">Subtitle background</string>
     <string name="subtitle_background_desc">Enable background to subtitle text</string>
@@ -144,24 +161,23 @@
     <string name="audio_decoder">Audio decoder</string>
     <string name="decoder_mode_hardware">HW</string>
     <string name="decoder_mode_system_software">SW+</string>
+    <string name="decoder_mode_hardware_plus">HW+</string>
     <string name="decoder_mode_app_software">SW</string>
     <string name="decoder_hardware_description">Hardware MediaCodec decoders only</string>
+    <string name="decoder_system_description">Android system decoders (hardware or software)</string>
     <string name="decoder_system_software_description">Android software MediaCodec decoders only</string>
+    <string name="decoder_hardware_plus_description">FFmpeg container reader with Android system decoders</string>
     <string name="decoder_app_software_description">Bundled FFmpeg software decoder</string>
-    <string name="decoder_auto_description">Automatic (hardware, audio passthrough, or FFmpeg fallback)</string>
-    <string name="dv7_fallback">Dolby Vision Profile 7 Fallback</string>
-    <string name="dv7_fallback_desc">Play Dolby Vision profile 7 content as HDR10 on supported HDR displays. Applies to new playback sessions.</string>
     <string name="video_decoder_mode_not_supported">%1$s video decoder is not supported</string>
     <string name="audio_decoder_mode_not_supported">%1$s audio decoder is not supported</string>
     <string name="no_supported_decoder">No supported decoder is available for this media.</string>
     <string name="embedded_styles">Embedded styles</string>
     <string name="embedded_styles_desc">Apply the embedded styles that are present in subtitle files, such as ASS and so on</string>
-    <string name="subtitle_pin_to_video">Pin subtitle to video</string>
-    <string name="subtitle_pin_to_video_desc">Subtitle moves with video when zooming or panning. Improves PGS/bitmap subtitle rendering</string>
     <string name="controller_timeout">Controller timeout</string>
     <string name="seek_increment">Seek increment</string>
     <string name="seconds">%1$s seconds</string>
     <string name="share">Share</string>
+    <string name="error_sharing_video">Could not share this video</string>
     <string name="delete">Delete</string>
     <string name="delete_permanently">Delete permanently</string>
     <string name="restore">Restore</string>
@@ -181,8 +197,6 @@
     <string name="hundred_percent">100%</string>
     <string name="zoom_gesture">Zoom gesture</string>
     <string name="zoom_gesture_description">Pinch to zoom the video</string>
-    <string name="independent_xy_zoom">Independent X/Y zoom</string>
-    <string name="independent_xy_zoom_description">Stretch horizontally or vertically independently instead of uniform full-video zoom</string>
     <string name="high_contrast_dark_theme">High contrast dark theme</string>
     <string name="high_contrast_dark_theme_desc">Use pure black background for dark theme</string>
     <string name="audio_desc">Audio playback options</string>
@@ -211,6 +225,36 @@
     <string name="channels">Channels</string>
     <string name="language">Language</string>
     <string name="frame_rate">Frame rate</string>
+    <string name="playback_stats_overview">Overview</string>
+    <string name="playback_stats_frames">Frames</string>
+    <string name="playback_stats_buffer_tab">Buffer</string>
+    <string name="playback_stats_tracks">Tracks</string>
+    <string name="playback_stats_no_frame_data">Video frame counters are unavailable.</string>
+    <string name="playback_stats_rendered_frames">Rendered frames</string>
+    <string name="playback_stats_skipped_frames">Skipped output frames</string>
+    <string name="playback_stats_max_drops">Longest drop streak</string>
+    <string name="playback_stats_frame_offset">Average frame scheduling offset</string>
+    <string name="playback_stats_milliseconds">%1$+.2f ms</string>
+    <string name="playback_stats_state">Player state</string>
+    <string name="playback_stats_buffering">Buffering</string>
+    <string name="playback_stats_ready">Ready</string>
+    <string name="playback_stats_ended">Ended</string>
+    <string name="playback_stats_idle">Idle</string>
+    <string name="playback_stats_loading">Loading media</string>
+    <string name="playback_stats_position">Playback position</string>
+    <string name="playback_stats_buffered_position">Buffered position</string>
+    <string name="playback_stats_track_id">Track ID</string>
+    <string name="playback_stats_forced_track">Forced</string>
+    <string name="playback_stats_unavailable">Playback stats are unavailable.</string>
+    <string name="playback_stats_hdr_transfer">HDR transfer</string>
+    <string name="playback_stats_bit_depth">Video bit depth</string>
+    <string name="playback_stats_bits">%1$d-bit</string>
+    <string name="playback_stats_dropped_frames">Dropped frames</string>
+    <string name="playback_stats_buffer">Buffered ahead</string>
+    <string name="playback_stats_resolution">%1$d × %2$d</string>
+    <string name="playback_stats_fps">%1$.2f fps</string>
+    <string name="playback_stats_hz">%1$d Hz</string>
+    <string name="playback_stats_seconds">%1$.1f s</string>
     <string name="okay">Okay</string>
     <string name="properties">Properties</string>
     <string name="volume_boost">Volume boost</string>
@@ -227,11 +271,11 @@
     <string name="no_audio_tracks_found">Audio tracks for this video are either unavailable or not supported.</string>
     <string name="rename">Rename</string>
     <string name="rename_to">Rename to</string>
+    <string name="error_renaming_video">Could not rename this video</string>
     <string name="mark_last_played_media">Mark last played media</string>
     <string name="mark_last_played_media_desc">Mark last played media in home and in each folder</string>
     <string name="open_local_video">Open local video</string>
     <string name="open_network_stream">Open network stream</string>
-    <string name="paste">Paste</string>
     <string name="pick_file">Pick file</string>
     <string name="exit">Exit</string>
     <string name="play_next_video">Play next video</string>
@@ -259,6 +303,7 @@
     <string name="donate">Donate</string>
     <string name="error_opening_link">No app found to handle this link</string>
     <string name="support_the_developer_on">Support the developer on %1$s</string>
+    <string name="github_sponsors">GitHub Sponsors</string>
     <string name="kofi">Ko-fi</string>
     <string name="paypal">PayPal</string>
     <string name="upi">UPI</string>
@@ -318,6 +363,7 @@
     <string name="search_videos_and_folders">Search videos and folders</string>
     <string name="recent_searches">Recent searches</string>
     <string name="popular_folders">Popular folders</string>
+    <string name="remove_from_history">Remove from history</string>
     <string name="clear_history">Clear history</string>
     <string name="turn_off_watch_history">Turn off watch history</string>
     <string name="turn_on_watch_history">Turn on watch history</string>
@@ -413,6 +459,8 @@
     <string name="ftp_sftp">FTP/SFTP</string>
     <string name="use_sftp">Use SFTP</string>
     <string name="host">Host</string>
+    <string name="network_host_format">Enter a hostname or IP address without a scheme (such as https://).</string>
+    <string name="smb_guest_access_hint">Leave the username blank to connect as a guest.</string>
     <string name="port">Port</string>
     <string name="port_hint">Port (default %1$d)</string>
     <string name="path_share">Path / Share name</string>
@@ -474,8 +522,8 @@
         <item quantity="other">Couldn\'t move %1$d videos</item>
     </plurals>
     <plurals name="moved_videos_originals_remain">
-        <item quantity="one">Moved 1 video, but couldn\'t remove the original</item>
-        <item quantity="other">Moved %1$d videos, but couldn\'t remove the originals</item>
+        <item quantity="one">Copied 1 video, but couldn\'t remove the original</item>
+        <item quantity="other">Copied %1$d videos, but couldn\'t remove the originals</item>
     </plurals>
     <string name="cannot_move_to_same_folder">Can\'t move to the same folder</string>
 
@@ -558,6 +606,18 @@
         <item quantity="one">%1$d day</item>
         <item quantity="other">%1$d days</item>
     </plurals>
+    <string name="hdr">HDR</string>
+    <string name="hdr10" translatable="false">HDR10</string>
+    <string name="hdr10_plus" translatable="false">HDR10+</string>
+    <string name="dolby_vision" translatable="false">Dolby Vision</string>
+    <string name="hlg" translatable="false">HLG</string>
+    <string name="sdr">SDR</string>
+    <string name="hdr_playback">HDR playback</string>
+    <string name="subtitle_pin_to_video">Pin subtitle to video</string>
+    <string name="subtitle_pin_to_video_desc">Subtitle moves with video when zooming or panning. Improves PGS/bitmap subtitle rendering</string>
+    <string name="independent_xy_zoom">Independent X/Y zoom</string>
+    <string name="independent_xy_zoom_description">Stretch horizontally or vertically independently instead of uniform full-video zoom</string>
+    <string name="paste">Paste</string>
     <string name="frame_navigation">Frame navigation</string>
     <string name="previous_frame">Previous frame</string>
     <string name="next_frame">Next frame</string>

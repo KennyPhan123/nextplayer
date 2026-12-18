@@ -5,14 +5,15 @@ import android.os.Bundle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderRecoveryStatus
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderServiceState
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderTrackType
+import dev.anilbeesetti.nextplayer.feature.player.model.VideoDynamicRange
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.FrameInfo
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotEnqueueResult
 import dev.anilbeesetti.nextplayer.feature.player.screenshot.ScreenshotQueueState
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode
 import kotlinx.coroutines.guava.await
 
 enum class CustomCommands(val customAction: String) {
@@ -26,11 +27,14 @@ enum class CustomCommands(val customAction: String) {
     GET_SUBTITLE_SPEED(customAction = "GET_SUBTITLE_SPEED"),
     SET_SUBTITLE_SPEED(customAction = "SET_SUBTITLE_SPEED"),
     STOP_PLAYER_SESSION(customAction = "STOP_PLAYER_SESSION"),
+    START_BACKGROUND_PLAYBACK(customAction = "START_BACKGROUND_PLAYBACK"),
     IS_LOUDNESS_GAIN_SUPPORTED(customAction = "IS_LOUDNESS_GAIN_SUPPORTED"),
     SET_LOUDNESS_GAIN(customAction = "SET_LOUDNESS_GAIN"),
     GET_LOUDNESS_GAIN(customAction = "GET_LOUDNESS_GAIN"),
     SET_VIDEO_DECODER_MODE(customAction = "SET_VIDEO_DECODER_MODE"),
+    SET_HDR_ENABLED(customAction = "SET_HDR_ENABLED"),
     SET_AUDIO_DECODER_MODE(customAction = "SET_AUDIO_DECODER_MODE"),
+    GET_PLAYBACK_STATS(customAction = "GET_PLAYBACK_STATS"),
     TRY_DECODER_FALLBACK(customAction = "TRY_DECODER_FALLBACK"),
     GET_FRAME_INFO(customAction = "GET_FRAME_INFO"),
     SET_FRAME_NAV_MODE(customAction = "SET_FRAME_NAV_MODE"),
@@ -44,10 +48,18 @@ enum class CustomCommands(val customAction: String) {
     )
 
     companion object {
-        fun fromSessionCommand(sessionCommand: SessionCommand): CustomCommands? = entries.find { it.customAction == sessionCommand.customAction }
+        fun fromSessionCommand(sessionCommand: SessionCommand): CustomCommands? =
+            entries.find { it.customAction == sessionCommand.customAction }
 
         fun asSessionCommands(): List<SessionCommand> = entries.map { it.sessionCommand }
 
+        const val BACKGROUND_MEDIA_ITEMS_KEY = "background_media_items"
+        const val BACKGROUND_START_INDEX_KEY = "background_start_index"
+        const val BACKGROUND_START_POSITION_KEY = "background_start_position_ms"
+        const val PLAYBACK_SPEED_KEY = "playback_speed"
+        const val BACKGROUND_MEDIA_URI_KEY = "background_media_uri"
+        const val BACKGROUND_POSITION_KEY = "background_position"
+        const val BACKGROUND_DURATION_KEY = "background_duration"
         const val AUDIO_TRACK_URI_KEY = "audio_track_uri"
         const val SUBTITLE_TRACK_URI_KEY = "subtitle_track_uri"
         const val SKIP_SILENCE_ENABLED_KEY = "skip_silence_enabled"
@@ -56,10 +68,13 @@ enum class CustomCommands(val customAction: String) {
         const val SUBTITLE_SPEED_KEY = "subtitle_speed"
         const val LOUDNESS_GAIN_KEY = "loudness_gain"
         const val IS_LOUDNESS_GAIN_SUPPORTED_KEY = "is_loudness_gain_supported"
+        internal const val HDR_ENABLED_KEY = "hdr_enabled"
+        internal const val HDR_SWITCH_IN_PROGRESS_KEY = "hdr_switch_in_progress"
+        internal const val CAN_TOGGLE_HDR_KEY = "can_toggle_hdr"
+        internal const val OUTPUT_DYNAMIC_RANGE_KEY = "output_dynamic_range"
+        internal const val VIDEO_DYNAMIC_RANGE_KEY = "video_dynamic_range"
         const val VIDEO_DECODER_MODE_KEY = "video_decoder_mode"
         const val AUDIO_DECODER_MODE_KEY = "audio_decoder_mode"
-        const val REQUESTED_VIDEO_DECODER_MODE_KEY = "requested_video_decoder_mode"
-        const val REQUESTED_AUDIO_DECODER_MODE_KEY = "requested_audio_decoder_mode"
         const val DECODER_RECOVERY_STATUS_KEY = "decoder_recovery_status"
         const val DECODER_RECOVERY_TRACK_TYPE_KEY = "decoder_recovery_track_type"
         const val UNSUPPORTED_DECODER_MODE_KEY = "unsupported_decoder_mode"
@@ -264,11 +279,21 @@ suspend fun MediaController.setAudioDecoderMode(mode: DecoderMode): Boolean {
     return result.resultCode == SessionResult.RESULT_SUCCESS
 }
 
+internal fun MediaController.setHdrEnabled(enabled: Boolean) {
+    sendCustomCommand(
+        CustomCommands.SET_HDR_ENABLED.sessionCommand,
+        Bundle().apply {
+            putBoolean(
+                CustomCommands.HDR_ENABLED_KEY,
+                enabled,
+            )
+        },
+    )
+}
+
 internal fun Bundle.decoderServiceState(): DecoderServiceState {
     val videoMode = decoderMode(CustomCommands.VIDEO_DECODER_MODE_KEY)
     val audioMode = decoderMode(CustomCommands.AUDIO_DECODER_MODE_KEY)
-    val requestedVideoMode = decoderMode(CustomCommands.REQUESTED_VIDEO_DECODER_MODE_KEY) ?: DecoderMode.AUTO
-    val requestedAudioMode = decoderMode(CustomCommands.REQUESTED_AUDIO_DECODER_MODE_KEY) ?: DecoderMode.AUTO
     val status = getString(CustomCommands.DECODER_RECOVERY_STATUS_KEY)
         ?.let { value -> DecoderRecoveryStatus.entries.find { it.name == value } }
         ?: DecoderRecoveryStatus.NONE
@@ -276,9 +301,17 @@ internal fun Bundle.decoderServiceState(): DecoderServiceState {
         ?.let { value -> DecoderTrackType.entries.find { it.name == value } }
     return DecoderServiceState(
         videoMode = videoMode,
+        canToggleHdr = getBoolean(CustomCommands.CAN_TOGGLE_HDR_KEY),
+        outputDynamicRange = getString(CustomCommands.OUTPUT_DYNAMIC_RANGE_KEY)
+            ?.let { value -> VideoDynamicRange.entries.find { it.name == value } },
+        hdrEnabled = getBoolean(
+            CustomCommands.HDR_ENABLED_KEY,
+            true,
+        ),
+        hdrSwitchInProgress = getBoolean(CustomCommands.HDR_SWITCH_IN_PROGRESS_KEY),
+        videoDynamicRange = getString(CustomCommands.VIDEO_DYNAMIC_RANGE_KEY)
+            ?.let { value -> VideoDynamicRange.entries.find { it.name == value } },
         audioMode = audioMode,
-        requestedVideoMode = requestedVideoMode,
-        requestedAudioMode = requestedAudioMode,
         recoveryState = DecoderRecoveryState(
             status = status,
             trackType = trackType,
@@ -297,7 +330,13 @@ suspend fun MediaController.tryDecoderFallback(): Boolean {
 
 internal fun Bundle.decoderMode(key: String): DecoderMode? {
     val value = getString(key) ?: return null
-    return DecoderMode.entries.find { it.name == value }
+    return if (value ==
+        "SOFTWARE"
+    ) {
+        DecoderMode.HARDWARE
+    } else {
+        DecoderMode.entries.find { it.name == value }
+    }
 }
 
 suspend fun MediaController.getFrameInfo(): FrameInfo {

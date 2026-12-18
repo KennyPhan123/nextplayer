@@ -28,23 +28,24 @@ class GetRecentlyPlayedVideoUseCase(
 ) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    operator fun invoke(folderPath: String? = null): Flow<Video?> = preferencesRepository.applicationPreferences.flatMapLatest { preferences ->
-        // null folderPath scans all storage volumes.
-        getSortedVideosUseCase(folderPath).map { videos ->
-            // Filter based on view mode when folderPath is provided
-            val filteredVideos = if (folderPath != null) {
-                when (preferences.mediaViewMode) {
-                    MediaViewMode.FOLDER_TREE -> videos
+    operator fun invoke(folderPath: String? = null): Flow<Video?> =
+        preferencesRepository.applicationPreferences.flatMapLatest { preferences ->
+            // null folderPath scans all storage volumes.
+            getSortedVideosUseCase(folderPath).map { videos ->
+                // Filter based on view mode when folderPath is provided
+                val filteredVideos = if (folderPath != null) {
+                    when (preferences.mediaViewMode) {
+                        MediaViewMode.FOLDER_TREE -> videos
 
-                    // All descendants
-                    MediaViewMode.FOLDERS -> videos.filter { it.parentPath == folderPath }
+                        // All descendants
+                        MediaViewMode.FOLDERS -> videos.filter { it.parentPath == folderPath }
 
-                    MediaViewMode.VIDEOS -> videos
+                        MediaViewMode.VIDEOS -> videos
+                    }
+                } else {
+                    videos
                 }
-            } else {
-                videos
+                filteredVideos.recentPlayed()
             }
-            filteredVideos.recentPlayed()
-        }
-    }.flowOn(context = defaultDispatcher)
+        }.flowOn(context = defaultDispatcher)
 }

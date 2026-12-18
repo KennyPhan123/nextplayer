@@ -1,7 +1,11 @@
 package dev.anilbeesetti.nextplayer.core.media.network.clients
 
+import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation
+import com.hierynomus.mssmb2.SMB2MessageCommandCode
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
@@ -15,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.RETURNS_DEEP_STUBS
 import org.mockito.Mockito.any
 import org.mockito.Mockito.anyInt
@@ -27,6 +32,75 @@ import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 
 class SmbClientTest {
+
+    @Test
+    fun `blank SMB credentials authenticate as a guest`() = runBlocking {
+        val server = TestServer()
+        val client = server.client(path = "Media")
+
+        client.connect().getOrThrow()
+
+        val authentication = ArgumentCaptor.forClass(AuthenticationContext::class.java)
+        verify(server.connection).authenticate(authentication.capture())
+        assertTrue(authentication.value.isGuest)
+        client.disconnect()
+    }
+
+    @Test
+    fun `rejected guest login retries with anonymous authentication`() = runBlocking {
+        val server = TestServer()
+        val client = server.client(path = "Media")
+        val rejection = SMBApiException(
+            NtStatus.STATUS_LOGON_FAILURE.value,
+            SMB2MessageCommandCode.SMB2_SESSION_SETUP,
+            "Guest login rejected",
+            null,
+        )
+        `when`(
+            server.connection.authenticate(any()),
+        ).thenThrow(rejection).thenReturn(server.session)
+
+        client.connect().getOrThrow()
+
+        val authentication = ArgumentCaptor.forClass(AuthenticationContext::class.java)
+        verify(
+            server.connection,
+            times(2),
+        ).authenticate(authentication.capture())
+        assertTrue(authentication.allValues[0].isGuest)
+        assertTrue(authentication.allValues[1].isAnonymous)
+        verify(server.share).list("")
+        client.disconnect()
+    }
+
+    @Test
+    fun `rejected named login does not retry anonymously`() = runBlocking {
+        val server = TestServer()
+        val client = server.client(
+            path = "Media",
+            username = "alice",
+        )
+        val rejection = SMBApiException(
+            NtStatus.STATUS_LOGON_FAILURE.value,
+            SMB2MessageCommandCode.SMB2_SESSION_SETUP,
+            "Login rejected",
+            null,
+        )
+        `when`(server.connection.authenticate(any())).thenThrow(rejection)
+
+        assertEquals(
+            rejection,
+            client.connect().exceptionOrNull(),
+        )
+
+        val authentication = ArgumentCaptor.forClass(AuthenticationContext::class.java)
+        verify(server.connection).authenticate(authentication.capture())
+        assertEquals(
+            "alice",
+            authentication.value.username,
+        )
+        verify(server.connection).close()
+    }
 
     @Test
     fun `server root reaches connection test instead of rejecting the path`() = runBlocking {
@@ -141,78 +215,79 @@ class SmbClientTest {
     }
 
     @Test
-    fun `server root reads size and stream from the selected share at the requested offset`() = runBlocking {
-        val server = TestServer()
-        val file = mock(
-            com.hierynomus.smbj.share.File::class.java,
-            RETURNS_DEEP_STUBS,
-        )
-        `when`(file.fileInformation.standardInformation.endOfFile).thenReturn(123L)
-        `when`(
-            server.share.openFile(
-                anyString(),
-                any(),
-                any(),
-                any(),
-                any(),
-                any(),
-            ),
-        ).thenReturn(file)
-        `when`(
-            file.read(
-                any(ByteArray::class.java),
-                eq(4L),
-                anyInt(),
-                anyInt(),
-            ),
-        ).thenAnswer { call ->
-            val buffer = call.getArgument<ByteArray>(0)
-            buffer[0] = 4
-            buffer[1] = 5
-            2
-        }
-        val client = server.client(path = "/")
-        assertTrue(client.connect().isSuccess)
-
-        assertEquals(
-            123L,
-            client.fileSize(path = "Media/folder/clip.mp4"),
-        )
-        client.openStream(
-            path = "Media/folder/clip.mp4",
-            offset = 4L,
-        ).use { stream ->
-            assertEquals(
-                4,
-                stream.read(),
+    fun `server root reads size and stream from the selected share at the requested offset`() =
+        runBlocking {
+            val server = TestServer()
+            val file = mock(
+                com.hierynomus.smbj.share.File::class.java,
+                RETURNS_DEEP_STUBS,
             )
-            assertEquals(
-                5,
-                stream.read(),
-            )
-        }
+            `when`(file.fileInformation.standardInformation.endOfFile).thenReturn(123L)
+            `when`(
+                server.share.openFile(
+                    anyString(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                ),
+            ).thenReturn(file)
+            `when`(
+                file.read(
+                    any(ByteArray::class.java),
+                    eq(4L),
+                    anyInt(),
+                    anyInt(),
+                ),
+            ).thenAnswer { call ->
+                val buffer = call.getArgument<ByteArray>(0)
+                buffer[0] = 4
+                buffer[1] = 5
+                2
+            }
+            val client = server.client(path = "/")
+            assertTrue(client.connect().isSuccess)
 
-        verify(
-            server.session,
-            times(2),
-        ).connectShare("Media")
-        verify(
-            server.share,
-            times(2),
-        ).openFile(
-            eq("folder\\clip.mp4"),
-            any(),
-            any(),
-            any(),
-            any(),
-            any(),
-        )
-        verify(
-            file,
-            times(2),
-        ).close()
-        client.disconnect()
-    }
+            assertEquals(
+                123L,
+                client.fileSize(path = "Media/folder/clip.mp4"),
+            )
+            client.openStream(
+                path = "Media/folder/clip.mp4",
+                offset = 4L,
+            ).use { stream ->
+                assertEquals(
+                    4,
+                    stream.read(),
+                )
+                assertEquals(
+                    5,
+                    stream.read(),
+                )
+            }
+
+            verify(
+                server.session,
+                times(2),
+            ).connectShare("Media")
+            verify(
+                server.share,
+                times(2),
+            ).openFile(
+                eq("folder\\clip.mp4"),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+            )
+            verify(
+                file,
+                times(2),
+            ).close()
+            client.disconnect()
+        }
 
     @Test
     fun `named share retains share-relative browsing`() = runBlocking {
@@ -274,12 +349,17 @@ class SmbClientTest {
             `when`(session.connectShare("Media")).thenReturn(share)
         }
 
-        fun client(path: String, listShares: (Session) -> List<NetworkFile> = { emptyList() }) = SmbClient(
+        fun client(
+            path: String,
+            username: String = "",
+            listShares: (Session) -> List<NetworkFile> = { emptyList() },
+        ) = SmbClient(
             connection = NetworkConnection(
                 name = "Test",
                 protocol = NetworkProtocol.SMB,
                 host = "server",
                 path = path,
+                username = username,
             ),
             createClient = { smbClient },
             listShares = listShares,

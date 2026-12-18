@@ -236,6 +236,13 @@ private fun SubtitlePreferencesScreenContent(
                     icon = NextIcons.Subtitle,
                     isChecked = state.preferences.subtitlePinToVideo,
                     onClick = { onAction(SubtitlePreferencesUiEvent.ToggleSubtitlePinToVideo) },
+                )
+                ClickablePreferenceItem(
+                    title = stringResource(id = R.string.reset_subtitle_position),
+                    description = stringResource(id = R.string.reset_subtitle_position_desc),
+                    icon = NextIcons.History,
+                    enabled = state.preferences.subtitleOffsetY != 0f,
+                    onClick = { onAction(SubtitlePreferencesUiEvent.ResetSubtitlePosition) },
                     isLastItem = true,
                 )
             }

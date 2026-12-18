@@ -38,7 +38,10 @@ fun rememberVideoZoomAndContentScaleState(
     onEvent: (VideoZoomEvent) -> Unit = {},
 ): VideoZoomAndContentScaleState {
     val coroutineScope = rememberCoroutineScope()
-    val videoZoomAndContentScaleState = remember(player) {
+    val videoZoomAndContentScaleState = remember(
+        player,
+        initialContentScale,
+    ) {
         VideoZoomAndContentScaleState(
             player = player,
             initialContentScale = initialContentScale,
@@ -53,7 +56,7 @@ fun rememberVideoZoomAndContentScaleState(
         this.independentAxisZoom = independentAxisZoom
         this.enablePanGesture = enablePanGesture
     }
-    LaunchedEffect(key1 = player) { videoZoomAndContentScaleState.observe() }
+    LaunchedEffect(videoZoomAndContentScaleState) { videoZoomAndContentScaleState.observe() }
     return videoZoomAndContentScaleState
 }
 
@@ -191,6 +194,7 @@ class VideoZoomAndContentScaleState(
         player.replaceMediaItem(
             player.currentMediaItemIndex,
             currentMediaItem.copy(
+                videoZoom = zoomX,
                 videoZoomX = zoomX,
                 videoZoomY = zoomY,
             ),

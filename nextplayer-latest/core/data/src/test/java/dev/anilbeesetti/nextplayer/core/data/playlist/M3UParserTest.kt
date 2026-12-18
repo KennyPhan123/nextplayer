@@ -147,6 +147,65 @@ class M3UParserTest {
     }
 
     @Test
+    fun keepsAbsoluteEntriesWithSpacesInPath() {
+        val result = parser.parseContent(
+            content = """
+                #EXTM3U
+                #EXTINF:-1,Event 1
+                http://localhost/a1 test.mp4
+                #EXTINF:-1,Event 2
+                http://localhost/a2.mkv
+                file:///storage/emulated/0/My Videos/clip one.mp4
+            """.trimIndent(),
+            source = remoteSource(),
+        ).getOrThrow()
+
+        assertEquals(
+            listOf(
+                "http://localhost/a1%20test.mp4",
+                "http://localhost/a2.mkv",
+                "file:///storage/emulated/0/My%20Videos/clip%20one.mp4",
+            ),
+            result.items.map { it.uri },
+        )
+        assertEquals(
+            listOf(
+                "Event 1",
+                "Event 2",
+                "clip one",
+            ),
+            result.items.map { it.title },
+        )
+    }
+
+    @Test
+    fun preservesReservedCharactersInRelativePathsWithSpaces() {
+        val result = parser.parseContent(
+            content = """
+                #EXTM3U
+                #EXTINF:-1 tvg-logo="logos/Match #1.png",Match 1
+                clips/Match #1.mp4
+                clips/Match ?2.mp4
+                clips/Match %20.mp4
+            """.trimIndent(),
+            source = remoteSource(),
+        ).getOrThrow()
+
+        assertEquals(
+            listOf(
+                "https://example.com/lists/clips/Match%20%231.mp4",
+                "https://example.com/lists/clips/Match%20%3F2.mp4",
+                "https://example.com/lists/clips/Match%20%2520.mp4",
+            ),
+            result.items.map { it.uri },
+        )
+        assertEquals(
+            "https://example.com/lists/logos/Match%20%231.png",
+            result.items.first().tvgLogo,
+        )
+    }
+
+    @Test
     fun resolvesFileEntriesButRejectsTraversalAndContentRelativeEntries() {
         val fileResult = parser.parseContent(
             content = "video.mp4\n../outside.mp4",
@@ -171,7 +230,7 @@ class M3UParserTest {
     }
 
     @Test
-    fun deduplicatesResolvedUrisAndKeepsFirstMetadata() {
+    fun preservesRepeatedUrisAndTheirMetadataInOrder() {
         val result = parser.parseContent(
             content = """
                 #EXTINF:1,First
@@ -183,16 +242,22 @@ class M3UParserTest {
         ).getOrThrow()
 
         assertEquals(
-            1,
-            result.items.size,
+            List(2) { "https://example.com/video.mp4" },
+            result.items.map { it.uri },
         )
         assertEquals(
-            "First",
-            result.items.single().title,
+            listOf(
+                "First",
+                "Second",
+            ),
+            result.items.map { it.title },
         )
         assertEquals(
-            1,
-            result.items.single().duration,
+            listOf(
+                1,
+                2,
+            ),
+            result.items.map { it.duration },
         )
     }
 

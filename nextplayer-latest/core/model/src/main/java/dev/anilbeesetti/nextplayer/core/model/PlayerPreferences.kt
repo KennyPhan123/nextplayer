@@ -14,7 +14,6 @@ data class PlayerPreferences(
     val defaultPlaybackSpeed: Float = 1.0f,
     val autoplay: Boolean = true,
     val enableTunneledPlayback: Boolean = false,
-    val dv7Fallback: Boolean = true,
     val autoPip: Boolean = true,
     val autoBackgroundPlay: Boolean = false,
     val loopMode: LoopMode = LoopMode.OFF,
@@ -66,6 +65,8 @@ data class PlayerPreferences(
     val subtitleTextBold: Boolean = true,
     val applyEmbeddedStyles: Boolean = true,
     val subtitlePinToVideo: Boolean = true,
+    // Vertical distance from the default subtitle spot, as a fraction of the player height.
+    val subtitleOffsetY: Float = 0f,
 ) {
 
     companion object {

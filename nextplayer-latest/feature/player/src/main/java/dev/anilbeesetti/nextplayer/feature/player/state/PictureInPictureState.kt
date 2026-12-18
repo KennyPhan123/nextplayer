@@ -2,6 +2,7 @@ package dev.anilbeesetti.nextplayer.feature.player.state
 
 import android.app.AppOpsManager
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -115,6 +116,8 @@ class PictureInPictureState(
 
     fun setVideoViewRect(rect: Rect) {
         if (pictureInPicture == null) return
+        // Layout resizes can interrupt Android 11's PiP entry animation.
+        if (activity.isInPictureInPictureMode && !isInPictureInPictureMode) return
         if (rect.width() <= 0 || rect.height() <= 0) return
 
         val newSourceRectHint = Rect(rect)
@@ -138,12 +141,12 @@ class PictureInPictureState(
     }
 
     fun enterPictureInPictureMode(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         if (pictureInPicture == null || isInPictureInPictureMode) return false
         return runCatching {
-            activity.enterPictureInPictureMode(
-                params = buildPictureInPictureParams(isManualEnter = true),
-            )
-        }.isSuccess
+            // The platform keeps the applied params without requiring auto-enter to be enabled.
+            activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+        }.getOrDefault(false)
     }
 
     fun openPictureInPictureSettings() {
@@ -153,55 +156,56 @@ class PictureInPictureState(
         activity.startActivity(intent)
     }
 
-    fun handleListeners(disposableEffectScope: DisposableEffectScope): DisposableEffectResult = with(receiver = disposableEffectScope) {
-        val pipBroadcastReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent == null || intent.action != PIP_INTENT_ACTION) return
-                when (
-                    intent.getIntExtra(
-                        PIP_INTENT_ACTION_CODE,
-                        0,
-                    )
+    fun handleListeners(disposableEffectScope: DisposableEffectScope): DisposableEffectResult =
+        with(receiver = disposableEffectScope) {
+            val pipBroadcastReceiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent == null || intent.action != PIP_INTENT_ACTION) return
+                    when (
+                        intent.getIntExtra(
+                            PIP_INTENT_ACTION_CODE,
+                            0,
+                        )
+                    ) {
+                        PIP_ACTION_PLAY -> player.play()
+                        PIP_ACTION_PAUSE -> player.pause()
+                        PIP_ACTION_NEXT -> player.seekToNext()
+                        PIP_ACTION_PREVIOUS -> player.seekToPrevious()
+                    }
+                }
+            }
+
+            val eventListener = object : PictureInPictureDelegate.OnPictureInPictureEventListener {
+                override fun onPictureInPictureEvent(
+                    event: PictureInPictureDelegate.Event,
+                    config: Configuration?,
                 ) {
-                    PIP_ACTION_PLAY -> player.play()
-                    PIP_ACTION_PAUSE -> player.pause()
-                    PIP_ACTION_NEXT -> player.seekToNext()
-                    PIP_ACTION_PREVIOUS -> player.seekToPrevious()
+                    when (event) {
+                        // Animation callbacks require API 35; ENTERED also covers older devices.
+                        PictureInPictureDelegate.Event.ENTER_ANIMATION_START,
+                        PictureInPictureDelegate.Event.ENTERED,
+                        -> onEnterPictureInPictureMode(receiver = pipBroadcastReceiver)
+
+                        PictureInPictureDelegate.Event.EXITED -> onExitPictureInPictureMode(
+                            receiver = pipBroadcastReceiver,
+                        )
+
+                        else -> Unit
+                    }
                 }
             }
-        }
 
-        val eventListener = object : PictureInPictureDelegate.OnPictureInPictureEventListener {
-            override fun onPictureInPictureEvent(
-                event: PictureInPictureDelegate.Event,
-                config: Configuration?,
-            ) {
-                when (event) {
-                    // Animation callbacks require API 35; ENTERED also covers older devices.
-                    PictureInPictureDelegate.Event.ENTER_ANIMATION_START,
-                    PictureInPictureDelegate.Event.ENTERED,
-                    -> onEnterPictureInPictureMode(receiver = pipBroadcastReceiver)
+            pictureInPicture?.addOnPictureInPictureEventListener(
+                ContextCompat.getMainExecutor(activity),
+                listener = eventListener,
+            )
 
-                    PictureInPictureDelegate.Event.EXITED -> onExitPictureInPictureMode(
-                        receiver = pipBroadcastReceiver,
-                    )
-
-                    else -> Unit
-                }
+            return onDispose {
+                pictureInPicture?.removeOnPictureInPictureEventListener(listener = eventListener)
+                pictureInPicture?.close()
+                runCatching { activity.unregisterReceiver(pipBroadcastReceiver) }
             }
         }
-
-        pictureInPicture?.addOnPictureInPictureEventListener(
-            ContextCompat.getMainExecutor(activity),
-            listener = eventListener,
-        )
-
-        return onDispose {
-            pictureInPicture?.removeOnPictureInPictureEventListener(listener = eventListener)
-            pictureInPicture?.close()
-            runCatching { activity.unregisterReceiver(pipBroadcastReceiver) }
-        }
-    }
 
     suspend fun observe() {
         updatePictureInPictureActions()
@@ -266,15 +270,14 @@ class PictureInPictureState(
         )
     }
 
-    private fun buildPictureInPictureParams(
-        isManualEnter: Boolean = false,
-    ): PictureInPictureParamsCompat = PictureInPictureParamsCompat.Builder().apply {
-        setActions(actions = actions)
-        setSeamlessResizeEnabled(seamlessResizeEnabled = true)
-        setEnabled(enabled = if (isManualEnter) true else (autoEnter && player.isPlaying))
-        aspectRatio?.let { setAspectRatio(aspectRatio = it) }
-        sourceRectHint?.let { setSourceRectHint(sourceRectHint = it) }
-    }.build()
+    private fun buildPictureInPictureParams(): PictureInPictureParamsCompat =
+        PictureInPictureParamsCompat.Builder().apply {
+            setActions(actions = actions)
+            setSeamlessResizeEnabled(seamlessResizeEnabled = true)
+            setEnabled(enabled = autoEnter && player.isPlaying)
+            aspectRatio?.let { setAspectRatio(aspectRatio = it) }
+            sourceRectHint?.let { setSourceRectHint(sourceRectHint = it) }
+        }.build()
 
     private fun applyPictureInPictureParams() {
         val pictureInPicture = pictureInPicture ?: return

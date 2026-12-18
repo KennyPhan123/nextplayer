@@ -16,6 +16,7 @@ import dev.anilbeesetti.nextplayer.core.data.repository.PlaylistRepository
 import dev.anilbeesetti.nextplayer.core.data.repository.PreferencesRepository
 import dev.anilbeesetti.nextplayer.core.data.repository.VaultPinRepository
 import dev.anilbeesetti.nextplayer.core.data.repository.VaultRepository
+import dev.anilbeesetti.nextplayer.core.domain.GetFolderTreeMediaUseCase
 import dev.anilbeesetti.nextplayer.core.domain.GetRecentlyPlayedVideoUseCase
 import dev.anilbeesetti.nextplayer.core.domain.GetSortedMediaUseCase
 import dev.anilbeesetti.nextplayer.core.domain.GetSortedVideosUseCase
@@ -38,11 +39,15 @@ import dev.anilbeesetti.nextplayer.core.ui.base.DataState
 import dev.anilbeesetti.nextplayer.core.ui.base.MviViewModel
 import dev.anilbeesetti.nextplayer.feature.videopicker.state.SelectionItem
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.koin.core.annotation.InjectedParam
@@ -53,6 +58,7 @@ class MediaPickerViewModel(
     private val getSortedMediaUseCase: GetSortedMediaUseCase,
     private val getRecentlyPlayedVideoUseCase: GetRecentlyPlayedVideoUseCase,
     private val getSortedVideosUseCase: GetSortedVideosUseCase,
+    private val getFolderTreeMediaUseCase: GetFolderTreeMediaUseCase,
     private val mediaOperationsService: MediaOperationsService,
     private val mediaRepository: MediaRepository,
     private val playlistRepository: PlaylistRepository,
@@ -66,7 +72,7 @@ class MediaPickerViewModel(
     @InjectedParam internal var output: Output,
 ) : MviViewModel<MediaPickerUiState, MediaPickerAction>() {
 
-    data class Input(val folderId: String?)
+    data class Input(val folderId: String?, val observePickerMedia: Boolean = true)
 
     data class Output(
         val navigateUp: () -> Unit,
@@ -92,7 +98,7 @@ class MediaPickerViewModel(
     private var transferJob: Job? = null
 
     init {
-        if (ContextCompat.checkSelfPermission(
+        if (input.observePickerMedia && ContextCompat.checkSelfPermission(
                 context,
                 storagePermission,
             ) ==
@@ -352,7 +358,9 @@ class MediaPickerViewModel(
 
     private fun playSelectedItems(selectedItems: Set<SelectionItem>) {
         viewModelScope.launch {
-            val videoUris = selectedItems.toVideoUris()
+            val videoUris = selectedItems.toVideos(inTreePlaybackOrder = true).map {
+                it.uriString.toUri()
+            }
             output.playVideos(videoUris)
         }
     }
@@ -376,6 +384,7 @@ class MediaPickerViewModel(
 
     private fun transferSelectedItems(selectedItems: Set<SelectionItem>, mode: TransferMode) {
         transferJob = viewModelScope.launch {
+            val activeJob = currentCoroutineContext()[Job]
             val treeUri = systemService.pickFolder() ?: return@launch
             val videoUris = selectedItems.toVideoUris()
             if (videoUris.isEmpty()) return@launch
@@ -393,7 +402,20 @@ class MediaPickerViewModel(
                 uris = videoUris,
                 folderUri = treeUri,
                 mode = mode,
-            ).collect { event ->
+            ).catch { error ->
+                if (error is CancellationException) throw error
+                showTransferCompleteToast(
+                    mode = mode,
+                    result = TransferResult(
+                        succeeded = 0,
+                        failed = videoUris.size,
+                    ),
+                )
+            }.onCompletion {
+                if (transferJob === activeJob) {
+                    stateInternal.update { it.copy(transferFlow = TransferFlowState.Idle) }
+                }
+            }.collect { event ->
                 when (event) {
                     is TransferEvent.Progress -> stateInternal.update {
                         (it.transferFlow as? TransferFlowState.Processing)?.let { state ->
@@ -546,7 +568,9 @@ class MediaPickerViewModel(
         stateInternal.update { it.copy(hideFlow = HideFlowState.Idle) }
     }
 
-    private suspend fun Set<SelectionItem>.toVideos(): List<Video> {
+    private suspend fun Set<SelectionItem>.toVideos(
+        inTreePlaybackOrder: Boolean = false,
+    ): List<Video> {
         val preferences = stateInternal.value.preferences
         return flatMap { selectionItem ->
             when (selectionItem) {
@@ -555,6 +579,13 @@ class MediaPickerViewModel(
                 )
 
                 is SelectionItem.Folder -> {
+                    if (inTreePlaybackOrder &&
+                        preferences.mediaViewMode == MediaViewMode.FOLDER_TREE
+                    ) {
+                        return@flatMap getFolderTreeMediaUseCase.getPlaybackVideos(
+                            folderPath = selectionItem.path,
+                        )
+                    }
                     val videos = getSortedVideosUseCase(selectionItem.path).first()
                     val filteredVideos = if (preferences.mediaViewMode == MediaViewMode.FOLDERS) {
                         videos.filter { it.parentPath == selectionItem.path }
@@ -601,7 +632,8 @@ data class AddToPlaylistState(
 
 sealed interface TransferFlowState {
     data object Idle : TransferFlowState
-    data class Processing(val mode: TransferMode, val progress: TransferProgress) : TransferFlowState
+    data class Processing(val mode: TransferMode, val progress: TransferProgress) :
+        TransferFlowState
 }
 
 sealed interface HideFlowState {

@@ -22,7 +22,7 @@ import dev.anilbeesetti.nextplayer.core.database.entities.PlaylistItemEntity
         PlaylistEntity::class,
         PlaylistItemEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = true,
 )
 abstract class MediaDatabase : RoomDatabase() {
@@ -426,11 +426,13 @@ abstract class MediaDatabase : RoomDatabase() {
             14,
         ) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    sql = "ALTER TABLE `media_state` ADD COLUMN `video_scale_y` " +
-                        "REAL NOT NULL DEFAULT 1",
-                )
-                db.execSQL(sql = "UPDATE `media_state` SET `video_scale_y` = `video_scale`")
+                if (!db.hasColumn(
+                        tableName = "playlist_item",
+                        columnName = "id",
+                    )
+                ) {
+                    db.rebuildPlaylistItemWithId()
+                }
             }
         }
 
@@ -439,8 +441,103 @@ abstract class MediaDatabase : RoomDatabase() {
             15,
         ) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(sql = "ALTER TABLE `media_state` ADD COLUMN `title` TEXT")
+                db.ensureCustomMediaStateColumns()
             }
+        }
+
+        val MIGRATION_15_16 = object : Migration(
+            15,
+            16,
+        ) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!db.hasColumn(
+                        tableName = "playlist_item",
+                        columnName = "id",
+                    )
+                ) {
+                    db.rebuildPlaylistItemWithId()
+                }
+                db.ensureCustomMediaStateColumns()
+            }
+        }
+
+        private fun SupportSQLiteDatabase.ensureCustomMediaStateColumns() {
+            if (!hasColumn(
+                    tableName = "media_state",
+                    columnName = "video_scale_y",
+                )
+            ) {
+                execSQL(
+                    sql = "ALTER TABLE `media_state` ADD COLUMN `video_scale_y` " +
+                        "REAL NOT NULL DEFAULT 1",
+                )
+                execSQL(sql = "UPDATE `media_state` SET `video_scale_y` = `video_scale`")
+            }
+            if (!hasColumn(
+                    tableName = "media_state",
+                    columnName = "title",
+                )
+            ) {
+                execSQL(sql = "ALTER TABLE `media_state` ADD COLUMN `title` TEXT")
+            }
+        }
+
+        private fun SupportSQLiteDatabase.rebuildPlaylistItemWithId() {
+            execSQL(
+                sql = """
+                CREATE TABLE `playlist_item_new` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `playlist_id` INTEGER NOT NULL,
+                    `uri` TEXT NOT NULL,
+                    `position` INTEGER NOT NULL,
+                    `title` TEXT,
+                    `tvg_logo` TEXT,
+                    `duration` INTEGER NOT NULL,
+                    `group_title` TEXT,
+                    `last_played_at` INTEGER,
+                    FOREIGN KEY(`playlist_id`) REFERENCES `playlist`(`id`)
+                        ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """,
+            )
+            execSQL(
+                sql = """
+                INSERT INTO `playlist_item_new` (
+                    `playlist_id`, `uri`, `position`, `title`, `tvg_logo`, `duration`,
+                    `group_title`, `last_played_at`
+                )
+                SELECT
+                    `playlist_id`, `uri`, `position`, `title`, `tvg_logo`, `duration`,
+                    `group_title`, `last_played_at`
+                FROM `playlist_item`
+                """,
+            )
+            execSQL(sql = "DROP TABLE `playlist_item`")
+            execSQL(sql = "ALTER TABLE `playlist_item_new` RENAME TO `playlist_item`")
+            execSQL(
+                sql = "CREATE INDEX `index_playlist_item_playlist_id` " +
+                    "ON `playlist_item` (`playlist_id`)",
+            )
+            execSQL(
+                sql = "CREATE UNIQUE INDEX `index_playlist_item_playlist_id_position` " +
+                    "ON `playlist_item` (`playlist_id`, `position`)",
+            )
+        }
+
+        private fun SupportSQLiteDatabase.hasColumn(
+            tableName: String,
+            columnName: String,
+        ): Boolean {
+            query(query = "PRAGMA table_info(`$tableName`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                if (nameIndex == -1) return false
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(nameIndex) == columnName) {
+                        return true
+                    }
+                }
+            }
+            return false
         }
     }
 }

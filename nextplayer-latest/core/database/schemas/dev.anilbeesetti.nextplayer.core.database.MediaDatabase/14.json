@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 14,
-    "identityHash": "ea6b083b9df26eb0cdb9a3b0416fdcbd",
+    "identityHash": "c2fce07cc2896c3328f6dd896040d7eb",
     "entities": [
       {
         "tableName": "media_state",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uri` TEXT NOT NULL, `playback_position` INTEGER NOT NULL, `audio_track_index` INTEGER, `subtitle_track_index` INTEGER, `last_played_time` INTEGER, `duration` INTEGER, `external_subs` TEXT NOT NULL, `external_audio` TEXT NOT NULL DEFAULT '', `video_scale` REAL NOT NULL, `video_scale_y` REAL NOT NULL DEFAULT 1, `subtitle_delay` INTEGER NOT NULL, `subtitle_speed` REAL NOT NULL, PRIMARY KEY(`uri`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uri` TEXT NOT NULL, `playback_position` INTEGER NOT NULL, `audio_track_index` INTEGER, `subtitle_track_index` INTEGER, `last_played_time` INTEGER, `duration` INTEGER, `external_subs` TEXT NOT NULL, `external_audio` TEXT NOT NULL DEFAULT '', `video_scale` REAL NOT NULL, `subtitle_delay` INTEGER NOT NULL, `subtitle_speed` REAL NOT NULL, PRIMARY KEY(`uri`))",
         "fields": [
           {
             "fieldPath": "uriString",
@@ -58,13 +58,6 @@
             "columnName": "video_scale",
             "affinity": "REAL",
             "notNull": true
-          },
-          {
-            "fieldPath": "videoScaleY",
-            "columnName": "video_scale_y",
-            "affinity": "REAL",
-            "notNull": true,
-            "defaultValue": "1"
           },
           {
             "fieldPath": "subtitleDelayMilliseconds",
@@ -321,8 +314,14 @@
       },
       {
         "tableName": "playlist_item",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`playlist_id` INTEGER NOT NULL, `uri` TEXT NOT NULL, `position` INTEGER NOT NULL, `title` TEXT, `tvg_logo` TEXT, `duration` INTEGER NOT NULL, `group_title` TEXT, `last_played_at` INTEGER, PRIMARY KEY(`playlist_id`, `uri`), FOREIGN KEY(`playlist_id`) REFERENCES `playlist`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `playlist_id` INTEGER NOT NULL, `uri` TEXT NOT NULL, `position` INTEGER NOT NULL, `title` TEXT, `tvg_logo` TEXT, `duration` INTEGER NOT NULL, `group_title` TEXT, `last_played_at` INTEGER, FOREIGN KEY(`playlist_id`) REFERENCES `playlist`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
           {
             "fieldPath": "playlistId",
             "columnName": "playlist_id",
@@ -369,10 +368,9 @@
           }
         ],
         "primaryKey": {
-          "autoGenerate": false,
+          "autoGenerate": true,
           "columnNames": [
-            "playlist_id",
-            "uri"
+            "id"
           ]
         },
         "indices": [
@@ -413,7 +411,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ea6b083b9df26eb0cdb9a3b0416fdcbd')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c2fce07cc2896c3328f6dd896040d7eb')"
     ]
   }
 }

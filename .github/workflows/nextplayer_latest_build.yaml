@@ -105,6 +105,8 @@ jobs:
       - name: Run Local Unit Tests
         id: tests
         continue-on-error: true
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
         run: |
           set -o pipefail
           ./gradlew testDebugUnitTest 2>&1 | tee /tmp/nextplayer-tests.log || {
