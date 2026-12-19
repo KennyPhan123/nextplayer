@@ -250,31 +250,18 @@ internal fun MediaPlayerControls(
                                 pngCompressionLevel =
                                     playerPreferences.screenshotPngCompression,
                             )
-                            val message = if (enqueueResult.accepted) {
-                                if (enqueueResult.pendingCount > 1) {
-                                    context.getString(
-                                        R.string.screenshot_queued,
-                                        enqueueResult.pendingCount,
-                                    )
-                                } else {
-                                    context.getString(R.string.capturing_screenshot)
-                                }
-                            } else {
-                                context.getString(
+                            if (!enqueueResult.accepted) {
+                                val message = context.getString(
                                     R.string.screenshot_failed,
                                     enqueueResult.errorMessage?.takeIf { it.isNotBlank() }
                                         ?: "Unknown error",
                                 )
+                                Toast.makeText(
+                                    context,
+                                    message,
+                                    Toast.LENGTH_LONG,
+                                ).show()
                             }
-                            Toast.makeText(
-                                context,
-                                message,
-                                if (enqueueResult.accepted) {
-                                    Toast.LENGTH_SHORT
-                                } else {
-                                    Toast.LENGTH_LONG
-                                },
-                            ).show()
                         }
                     },
                     middleControlsModifier = Modifier.thenIf(condition = isTv) {

@@ -1627,24 +1627,18 @@ class PlayerService : MediaSessionService() {
     }
 
     private fun showScreenshotCompletionToast(result: FrameCaptureResult) {
-        val message = if (result.success) {
-            getString(
-                coreUiR.string.screenshot_saved,
-                result.formatLabel ?: result.fileName.orEmpty(),
-            )
-        } else {
-            val detail = result.errorMessage?.takeIf { it.isNotBlank() } ?: "Unknown error"
-            getString(
-                coreUiR.string.screenshot_failed,
-                detail,
-            )
-        }
+        if (result.success) return
+        val detail = result.errorMessage?.takeIf { it.isNotBlank() } ?: "Unknown error"
+        val message = getString(
+            coreUiR.string.screenshot_failed,
+            detail,
+        )
         runCatching {
             activeScreenshotToast?.cancel()
             val toast = Toast.makeText(
                 applicationContext,
                 message,
-                if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                Toast.LENGTH_LONG,
             )
             activeScreenshotToast = toast
             toast.show()
