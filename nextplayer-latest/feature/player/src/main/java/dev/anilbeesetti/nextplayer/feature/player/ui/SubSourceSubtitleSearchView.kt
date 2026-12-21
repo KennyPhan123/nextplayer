@@ -923,7 +923,7 @@ private fun sortArchiveFilesForEpisode(
 }
 
 private fun Throwable.toSubSourceMessage(context: Context): String = when (this) {
-    is SubSourceException -> when (error) {
+    is SubSourceException -> when (val subError = error) {
         SubSourceError.MissingApiKey -> context.getString(R.string.subsource_missing_key_title)
         SubSourceError.InvalidApiKey -> context.getString(R.string.subsource_error_invalid_key)
         SubSourceError.Forbidden -> context.getString(R.string.subsource_error_forbidden)
@@ -933,7 +933,7 @@ private fun Throwable.toSubSourceMessage(context: Context): String = when (this)
         SubSourceError.NoSupportedFiles -> context.getString(R.string.subsource_error_no_files)
         is SubSourceError.Message -> context.getString(
             R.string.subsource_error_generic,
-            error.detail,
+            subError.detail,
         )
     }
 

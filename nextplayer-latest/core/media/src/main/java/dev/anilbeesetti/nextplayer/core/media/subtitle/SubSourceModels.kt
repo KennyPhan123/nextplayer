@@ -269,7 +269,7 @@ object SubSourceQueryParser {
     )
 
     private val yearRegex = Regex(
-        pattern = "(?:^|[\\s._\\-\\[\\(])((?:19|20)\\d{2})(?:$|[\\s._\\-\\]\\)])",
+        pattern = "(?:^|(?<=[\\s._\\-\\[\\(]))((?:19|20)\\d{2})(?=$|[\\s._\\-\\]\\)])",
     )
 
     private val technicalCutRegex = Regex(

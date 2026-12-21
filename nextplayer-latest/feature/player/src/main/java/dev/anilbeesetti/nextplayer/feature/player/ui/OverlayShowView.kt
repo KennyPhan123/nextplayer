@@ -26,7 +26,7 @@ internal fun BoxScope.OverlayShowView(
     independentAxisZoom: Boolean = true,
     enableVolumeBoost: Boolean = false,
     centerMixLevelDb: Int = PlayerPreferences.DEFAULT_CENTER_MIX_LEVEL_DB,
-    val videoTitle: String = "",
+    videoTitle: String = "",
     subtitlePinToVideo: Boolean = true,
     subSourceApiKey: String = "",
     subSourceDefaultLanguage: String = "",
