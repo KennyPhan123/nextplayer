@@ -94,14 +94,16 @@ fun SubtitleView(
             )
             .fillMaxSize()
             .graphicsLayer {
-                translationY =
-                    if (isInPictureInPictureMode ||
-                        !canReposition
-                    ) {
-                        0f
-                    } else {
-                        positionState.translationYPx
-                    }
+                translationY = when {
+                    isInPictureInPictureMode -> 0f
+
+                    canReposition -> positionState.translationYPx
+
+                    else -> (configuration.bitmapOffsetY * size.height).coerceIn(
+                        minimumValue = -size.height * 0.45f,
+                        maximumValue = size.height * 0.25f,
+                    )
+                }
             }
             .drawBehind {
                 if (!highlighted || isInPictureInPictureMode) return@drawBehind
@@ -259,4 +261,5 @@ data class SubtitleConfiguration(
     val useMaterialYouControls: Boolean,
     val controlsVisible: Boolean,
     val pinToVideo: Boolean = true,
+    val bitmapOffsetY: Float = 0f,
 )

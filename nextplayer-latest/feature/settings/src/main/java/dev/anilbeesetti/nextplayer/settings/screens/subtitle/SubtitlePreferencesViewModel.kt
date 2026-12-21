@@ -146,7 +146,12 @@ class SubtitlePreferencesViewModel(
 
     private fun resetSubtitlePosition() {
         viewModelScope.launch {
-            preferencesRepository.updatePlayerPreferences { it.copy(subtitleOffsetY = 0f) }
+            preferencesRepository.updatePlayerPreferences {
+                it.copy(
+                    subtitleOffsetY = 0f,
+                    subtitleBitmapOffsetY = 0f,
+                )
+            }
         }
     }
 

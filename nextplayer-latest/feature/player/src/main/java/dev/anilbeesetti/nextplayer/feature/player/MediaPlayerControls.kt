@@ -298,6 +298,8 @@ internal fun MediaPlayerControls(
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
                 videoTitle = state.renamedVideoTitles[videoUri] ?: metadataState.title.orEmpty(),
                 subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
+                subtitleOffsetY = playerPreferences.subtitleOffsetY,
+                subtitleBitmapOffsetY = playerPreferences.subtitleBitmapOffsetY,
                 subSourceApiKey = playerPreferences.subSourceApiKey,
                 subSourceDefaultLanguage = SubSourceLanguages.resolveDefault(
                     subSourceLanguage = playerPreferences.subSourceLanguage,
@@ -345,6 +347,12 @@ internal fun MediaPlayerControls(
                 },
                 onSubtitlePinToVideoChanged = {
                     onAction(PlayerAction.SetSubtitlePinToVideo(enabled = it))
+                },
+                onSubtitleOffsetYChanged = {
+                    onAction(PlayerAction.UpdateSubtitleOffset(y = it))
+                },
+                onSubtitleBitmapOffsetYChanged = {
+                    onAction(PlayerAction.UpdateSubtitleBitmapOffset(y = it))
                 },
                 onSaveSubSourceApiKey = {
                     onAction(PlayerAction.UpdateSubSourceApiKey(apiKey = it))

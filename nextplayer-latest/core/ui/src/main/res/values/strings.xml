@@ -614,7 +614,12 @@
     <string name="sdr">SDR</string>
     <string name="hdr_playback">HDR playback</string>
     <string name="subtitle_pin_to_video">Pin subtitle to video</string>
-    <string name="subtitle_pin_to_video_desc">Subtitle moves with video when zooming or panning. Improves PGS/bitmap subtitle rendering</string>
+    <string name="subtitle_pin_to_video_desc">Pin PGS/ASS bitmap subtitles to video zoom and pan. When off, they keep their aspect ratio inside the screen bounds.</string>
+    <string name="subtitle_vertical_position">Vertical position</string>
+    <string name="subtitle_vertical_position_default">Default</string>
+    <string name="subtitle_vertical_position_up">Up %1$d%%</string>
+    <string name="subtitle_vertical_position_down">Down %1$d%%</string>
+    <string name="subtitle_vertical_position_desc">Move subtitles up out of black bars or down within the frame</string>
     <string name="independent_xy_zoom">Independent X/Y zoom</string>
     <string name="independent_xy_zoom_description">Stretch horizontally or vertically independently instead of uniform full-video zoom</string>
     <string name="paste">Paste</string>

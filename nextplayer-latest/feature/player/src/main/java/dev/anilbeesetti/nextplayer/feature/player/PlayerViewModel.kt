@@ -95,6 +95,8 @@ class PlayerViewModel(
 
             is PlayerAction.UpdateSubtitleOffset -> updateSubtitleOffset(action.y)
 
+            is PlayerAction.UpdateSubtitleBitmapOffset -> updateSubtitleBitmapOffset(action.y)
+
             is PlayerAction.SetLoopMode -> setLoopMode(action.loopMode)
 
             is PlayerAction.ToggleTimeDisplay -> toggleTimeDisplay()
@@ -151,6 +153,18 @@ class PlayerViewModel(
     private fun updateSubtitleOffset(y: Float) {
         viewModelScope.launch {
             preferencesRepository.updatePlayerPreferences { it.copy(subtitleOffsetY = y) }
+        }
+    }
+
+    private fun updateSubtitleBitmapOffset(y: Float) {
+        val clamped = y.coerceIn(
+            minimumValue = PlayerPreferences.MIN_SUBTITLE_OFFSET_Y,
+            maximumValue = PlayerPreferences.MAX_SUBTITLE_OFFSET_Y,
+        )
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences {
+                it.copy(subtitleBitmapOffsetY = clamped)
+            }
         }
     }
 
@@ -318,6 +332,7 @@ sealed interface PlayerAction {
     data class UpdatePlayWhenReady(val playWhenReady: Boolean) : PlayerAction
     data class UpdatePlayerBrightness(val value: Float) : PlayerAction
     data class UpdateSubtitleOffset(val y: Float) : PlayerAction
+    data class UpdateSubtitleBitmapOffset(val y: Float) : PlayerAction
     data class SetLoopMode(val loopMode: LoopMode) : PlayerAction
     data object ToggleTimeDisplay : PlayerAction
     data class OnVideoZoomEvent(val event: VideoZoomEvent) : PlayerAction

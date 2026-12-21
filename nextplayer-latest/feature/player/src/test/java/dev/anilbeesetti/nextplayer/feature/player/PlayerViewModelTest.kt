@@ -261,6 +261,7 @@ class PlayerViewModelTest {
             )
 
             viewModel.onAction(PlayerAction.UpdateSubSourceApiKey(apiKey = "  sk_dummy_1234  "))
+            viewModel.onAction(PlayerAction.UpdateSubtitleBitmapOffset(y = -0.13f))
             runCurrent()
             assertEquals(
                 "sk_dummy_1234",
@@ -269,6 +270,19 @@ class PlayerViewModelTest {
             assertEquals(
                 "sk_dummy_1234",
                 viewModel.state.value.playerPreferences.subSourceApiKey,
+            )
+            assertEquals(
+                -0.13f,
+                preferences.playerPreferences.value.subtitleBitmapOffsetY,
+                0.0001f,
+            )
+
+            viewModel.onAction(PlayerAction.UpdateSubtitleBitmapOffset(y = -2f))
+            runCurrent()
+            assertEquals(
+                -0.45f,
+                preferences.playerPreferences.value.subtitleBitmapOffsetY,
+                0.0001f,
             )
         }
 }

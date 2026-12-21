@@ -67,6 +67,8 @@ data class PlayerPreferences(
     val subtitlePinToVideo: Boolean = true,
     // Vertical distance from the default subtitle spot, as a fraction of the player height.
     val subtitleOffsetY: Float = 0f,
+    // Vertical shift for bitmap/ASS subtitles (fraction of frame height; negative moves up).
+    val subtitleBitmapOffsetY: Float = 0f,
     // Stored locally only; excluded from settings backup exports.
     val subSourceApiKey: String = "",
     val subSourceLanguage: String = "",
@@ -85,5 +87,7 @@ data class PlayerPreferences(
         const val DEFAULT_SCREENSHOT_PNG_COMPRESSION = 4
         const val MIN_SCREENSHOT_PNG_COMPRESSION = 0
         const val MAX_SCREENSHOT_PNG_COMPRESSION = 9
+        const val MIN_SUBTITLE_OFFSET_Y = -0.45f
+        const val MAX_SUBTITLE_OFFSET_Y = 0.25f
     }
 }

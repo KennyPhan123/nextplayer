@@ -50,6 +50,18 @@ fun PlayerContentFrame(
     val videoContentScale = videoZoomAndContentScaleState.videoContentScale
     val constrainOriginalSize = isInPictureInPictureMode &&
         videoContentScale == VideoContentScale.HUNDRED_PERCENT
+    val sourceSizeDp = presentationState.videoSizeDp?.let { size ->
+        size.copy(
+            width = with(LocalDensity.current) {
+                (
+                    displayAspectRatio?.let {
+                        size.height * it
+                    } ?: size.width
+                    ).toDp().value
+            },
+            height = with(LocalDensity.current) { size.height.toDp().value },
+        )
+    }
     val videoContentModifier = Modifier
         .resizeWithContentScale(
             contentScale = if (constrainOriginalSize) {
@@ -57,18 +69,18 @@ fun PlayerContentFrame(
             } else {
                 videoContentScale.toContentScale()
             },
-            sourceSizeDp = presentationState.videoSizeDp?.let { size ->
-                size.copy(
-                    width = with(LocalDensity.current) {
-                        (
-                            displayAspectRatio?.let {
-                                size.height * it
-                            } ?: size.width
-                            ).toDp().value
-                    },
-                    height = with(LocalDensity.current) { size.height.toDp().value },
-                )
+            sourceSizeDp = sourceSizeDp,
+        )
+    // When unpinned, keep bitmap/ASS subtitles in a Fit frame matching the source aspect ratio
+    // so Crop/Stretch/pinch-zoom never crops them off-screen or distorts their proportions.
+    val unzoomedBitmapModifier = Modifier
+        .resizeWithContentScale(
+            contentScale = if (constrainOriginalSize) {
+                ContentScale.Inside
+            } else {
+                ContentScale.Fit
             },
+            sourceSizeDp = sourceSizeDp,
         )
     val videoTransformModifier = Modifier.graphicsLayer {
         scaleX = videoZoomAndContentScaleState.zoomX
@@ -117,7 +129,7 @@ fun PlayerContentFrame(
             bitmapModifier = if (subtitleConfiguration.pinToVideo) {
                 videoModifier
             } else {
-                videoContentModifier
+                unzoomedBitmapModifier
             },
             cuesState = cuesState,
             positionState = subtitlePositionState,

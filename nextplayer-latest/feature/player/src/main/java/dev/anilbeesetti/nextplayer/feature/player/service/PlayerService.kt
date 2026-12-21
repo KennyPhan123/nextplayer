@@ -1262,11 +1262,34 @@ class PlayerService : MediaSessionService() {
         ).also { it.start() }
 
         serviceScope.launch {
+            var lastAppliedEmbeddedStyles = playerPreferences.applyEmbeddedStyles
             preferencesRepository.playerPreferences.collect { prefs ->
                 kodiAudioProcessor.smartAudioEnabled = prefs.enableSmartAudioProcessing
                 kodiAudioProcessor.centerMixLevelDb = prefs.centerMixLevelDb
                 if (!prefs.enableVolumeBoost && currentVolumeGain != 0) {
                     setEnhancerTargetGain(gain = 0)
+                }
+                if (prefs.applyEmbeddedStyles != lastAppliedEmbeddedStyles) {
+                    lastAppliedEmbeddedStyles = prefs.applyEmbeddedStyles
+                    val activePlayer = mediaSession?.player
+                    val currentItem = activePlayer?.currentMediaItem
+                    if (isMediaItemReady &&
+                        activePlayer != null &&
+                        currentItem != null &&
+                        activePlayer.playbackState != Player.STATE_IDLE
+                    ) {
+                        reloadSource(
+                            item = currentItem.copy(
+                                positionMs = activePlayer.currentPosition,
+                                audioTrackIndex = activePlayer.getManuallySelectedTrackIndex(
+                                    C.TRACK_TYPE_AUDIO,
+                                ),
+                                subtitleTrackIndex = activePlayer.getManuallySelectedTrackIndex(
+                                    C.TRACK_TYPE_TEXT,
+                                ),
+                            ),
+                        )
+                    }
                 }
             }
         }

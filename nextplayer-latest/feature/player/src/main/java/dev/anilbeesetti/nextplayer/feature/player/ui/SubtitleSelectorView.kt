@@ -23,7 +23,9 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,13 +46,16 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.components.NextOutlinedTextField
 import dev.anilbeesetti.nextplayer.core.ui.components.NextSwitch
 import dev.anilbeesetti.nextplayer.feature.player.extensions.getName
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
+import dev.anilbeesetti.nextplayer.feature.player.state.rememberCuesState
 import dev.anilbeesetti.nextplayer.feature.player.state.rememberSubtitleOptionsState
 import dev.anilbeesetti.nextplayer.feature.player.state.rememberTracksState
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -63,9 +68,13 @@ fun BoxScope.SubtitleSelectorView(
     show: Boolean,
     player: Player,
     subtitlePinToVideo: Boolean = true,
+    subtitleOffsetY: Float = 0f,
+    subtitleBitmapOffsetY: Float = 0f,
     onSelectSubtitleClick: () -> Unit,
     onSearchSubSourceClick: () -> Unit = {},
     onSubtitlePinToVideoChanged: (Boolean) -> Unit = {},
+    onSubtitleOffsetYChanged: (Float) -> Unit = {},
+    onSubtitleBitmapOffsetYChanged: (Float) -> Unit = {},
     onEvent: (SubtitleOptionsEvent) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -77,6 +86,14 @@ fun BoxScope.SubtitleSelectorView(
         player = player,
         onEvent = onEvent,
     )
+    val cuesState = rememberCuesState(player = player)
+    val isDraggableText = cuesState.canReposition
+    val activeOffsetY = if (isDraggableText) subtitleOffsetY else subtitleBitmapOffsetY
+    val onActiveOffsetYChanged = if (isDraggableText) {
+        onSubtitleOffsetYChanged
+    } else {
+        onSubtitleBitmapOffsetYChanged
+    }
 
     OverlayView(
         modifier = modifier,
@@ -160,6 +177,11 @@ fun BoxScope.SubtitleSelectorView(
                     onCheckedChange = null,
                 )
             }
+            Spacer(modifier = Modifier.size(8.dp))
+            SubtitleVerticalPositionControl(
+                offsetY = activeOffsetY,
+                onOffsetYChanged = onActiveOffsetYChanged,
+            )
             Spacer(modifier = Modifier.size(12.dp))
             DelayInput(
                 value = subtitleOptionsState.delayMilliseconds,
@@ -171,6 +193,64 @@ fun BoxScope.SubtitleSelectorView(
                 onValueChange = { subtitleOptionsState.setSpeed(speed = it) },
             )
         }
+    }
+}
+
+@Composable
+private fun SubtitleVerticalPositionControl(
+    offsetY: Float,
+    onOffsetYChanged: (Float) -> Unit,
+) {
+    val clampedOffset = offsetY.coerceIn(
+        minimumValue = PlayerPreferences.MIN_SUBTITLE_OFFSET_Y,
+        maximumValue = PlayerPreferences.MAX_SUBTITLE_OFFSET_Y,
+    )
+    val percent = (clampedOffset * 100f).roundToInt()
+    val valueLabel = when {
+        percent < 0 -> stringResource(
+            R.string.subtitle_vertical_position_up,
+            -percent,
+        )
+
+        percent > 0 -> stringResource(
+            R.string.subtitle_vertical_position_down,
+            percent,
+        )
+
+        else -> stringResource(R.string.subtitle_vertical_position_default)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(weight = 1f)) {
+                Text(
+                    text = stringResource(R.string.subtitle_vertical_position),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(
+                enabled = offsetY != 0f,
+                onClick = { onOffsetYChanged(0f) },
+            ) { Text(text = stringResource(R.string.reset)) }
+        }
+        Slider(
+            value = clampedOffset,
+            onValueChange = onOffsetYChanged,
+            valueRange = PlayerPreferences.MIN_SUBTITLE_OFFSET_Y..
+                PlayerPreferences.MAX_SUBTITLE_OFFSET_Y,
+        )
     }
 }
 

@@ -213,6 +213,7 @@ internal fun MediaPlayerContent(
                     controlsVisible = controlsVisibilityState.controlsVisible &&
                         !controlsVisibilityState.controlsLocked,
                     pinToVideo = playerPreferences.subtitlePinToVideo,
+                    bitmapOffsetY = playerPreferences.subtitleBitmapOffsetY,
                 ),
             )
             if (volumeAndBrightnessGestureState != null) {

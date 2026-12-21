@@ -273,6 +273,8 @@ internal class SettingsBackupCodec(private val subtitleEncodings: Set<String>) {
 
             "screenshotPngCompression" -> number != null && number in 0.0..9.0
 
+            "subtitleBitmapOffsetY" -> number != null && number in -0.5..0.5
+
             "port" -> value == JsonNull || (number != null && number in 1.0..65535.0)
 
             "subtitleTextEncoding" -> (value as? JsonPrimitive)?.content in subtitleEncodings
