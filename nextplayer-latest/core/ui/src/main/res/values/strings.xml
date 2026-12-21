@@ -672,4 +672,6 @@
     <string name="subsource_error_rar_unsupported">RAR subtitle archives are not supported yet. Please pick another release.</string>
     <string name="subsource_error_no_files">No supported subtitle files (.srt, .ass, .ssa, .vtt, .ttml) found in archive.</string>
     <string name="subsource_error_generic">SubSource error: %1$s</string>
+    <string name="subsource_preview_show">Preview subtitle lines</string>
+    <string name="subsource_preview_hide">Hide subtitle preview</string>
 </resources>

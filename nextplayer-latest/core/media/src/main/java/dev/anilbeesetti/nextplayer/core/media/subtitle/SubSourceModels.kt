@@ -165,6 +165,11 @@ data class SubSourceMedia(
         ) || season != null
 }
 
+data class SubSourcePreviewLine(
+    val timestamp: String,
+    val text: String,
+)
+
 data class SubSourceSubtitle(
     val subtitleId: Long,
     val movieId: Int,
@@ -183,6 +188,7 @@ data class SubSourceSubtitle(
     val ratingBad: Int,
     val uploaderName: String?,
     val createdAt: String?,
+    val previewLines: List<SubSourcePreviewLine> = emptyList(),
 ) {
     val displayTitle: String
         get() = releaseInfo.firstOrNull { it.isNotBlank() }
@@ -626,4 +632,229 @@ fun maskSubSourceApiKey(apiKey: String): String {
     val prefix = trimmed.take(3)
     val suffix = trimmed.takeLast(4)
     return "$prefix...$suffix"
+}
+
+object SubSourcePreviewParser {
+    private const val DEFAULT_MAX_LINES = 6
+
+    private val srtTimeLineRegex = Regex(
+        pattern = "^\\s*(\\d{1,2}:\\d{2}:\\d{2}[.,]\\d{1,3}|\\d{2}:\\d{2}[.,]\\d{1,3})" +
+            "\\s*-->\\s*(?:\\d{1,2}:\\d{2}:\\d{2}[.,]\\d{1,3}|\\d{2}:\\d{2}[.,]\\d{1,3})",
+    )
+    private val assOverrideTagRegex = Regex(pattern = "\\{[^}]*\\}")
+    private val htmlTagRegex = Regex(pattern = "<[^>]+>")
+    private val whitespaceRegex = Regex(pattern = "\\s+")
+    private val cueNumberRegex = Regex(pattern = "^\\d+$")
+
+    fun parse(
+        rawPreview: String?,
+        maxLines: Int = DEFAULT_MAX_LINES,
+    ): List<SubSourcePreviewLine> {
+        if (rawPreview.isNullOrBlank() || maxLines <= 0) return emptyList()
+        val normalized = rawPreview
+            .removePrefix(prefix = "\uFEFF")
+            .replace(
+                oldValue = "\r\n",
+                newValue = "\n",
+            )
+            .replace(
+                oldChar = '\r',
+                newChar = '\n',
+            )
+        val lines = normalized.lines()
+        val hasAssDialogue = lines.any {
+            it.trimStart().startsWith(
+                prefix = "Dialogue:",
+                ignoreCase = true,
+            )
+        }
+        return if (hasAssDialogue) {
+            parseAss(
+                lines = lines,
+                maxLines = maxLines,
+            )
+        } else {
+            parseSrtOrVtt(
+                lines = lines,
+                maxLines = maxLines,
+            )
+        }
+    }
+
+    private fun parseSrtOrVtt(
+        lines: List<String>,
+        maxLines: Int,
+    ): List<SubSourcePreviewLine> {
+        val cues = mutableListOf<SubSourcePreviewLine>()
+        var currentTimestamp: String? = null
+        val textParts = mutableListOf<String>()
+
+        fun flushCue() {
+            val ts = currentTimestamp ?: return
+            val cleaned = cleanDialogueText(
+                raw = textParts.joinToString(separator = " "),
+            )
+            if (cleaned.isNotEmpty()) {
+                cues.add(
+                    SubSourcePreviewLine(
+                        timestamp = formatShortTimestamp(ts),
+                        text = cleaned,
+                    ),
+                )
+            }
+            currentTimestamp = null
+            textParts.clear()
+        }
+
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            val timeMatch = srtTimeLineRegex.find(line)
+            if (timeMatch != null) {
+                flushCue()
+                if (cues.size >= maxLines) break
+                currentTimestamp = timeMatch.groupValues[1]
+                continue
+            }
+            if (currentTimestamp == null) continue
+            if (line.isEmpty()) {
+                flushCue()
+                if (cues.size >= maxLines) break
+                continue
+            }
+            if (textParts.isEmpty() && cueNumberRegex.matches(line)) continue
+            textParts.add(line)
+        }
+        if (cues.size < maxLines) {
+            flushCue()
+        }
+        return cues
+    }
+
+    private fun parseAss(
+        lines: List<String>,
+        maxLines: Int,
+    ): List<SubSourcePreviewLine> {
+        var startIndex = 1
+        var textIndex = 9
+        var fieldCount = 10
+        val cues = mutableListOf<SubSourcePreviewLine>()
+
+        for (rawLine in lines) {
+            val trimmed = rawLine.trimStart()
+            if (trimmed.startsWith(
+                    prefix = "Format:",
+                    ignoreCase = true,
+                ) && trimmed.contains(
+                    other = "Text",
+                    ignoreCase = true,
+                )
+            ) {
+                val fields = trimmed
+                    .substringAfter(':')
+                    .split(',')
+                    .map { it.trim().lowercase(Locale.ROOT) }
+                val foundStart = fields.indexOf("start")
+                val foundText = fields.indexOf("text")
+                if (foundStart >= 0 && foundText > foundStart) {
+                    startIndex = foundStart
+                    textIndex = foundText
+                    fieldCount = fields.size
+                }
+                continue
+            }
+            if (!trimmed.startsWith(
+                    prefix = "Dialogue:",
+                    ignoreCase = true,
+                )
+            ) {
+                continue
+            }
+            val parts = trimmed
+                .substringAfter(':')
+                .split(
+                    ',',
+                    limit = fieldCount,
+                )
+            if (parts.size <= textIndex) continue
+            val rawStart = parts[startIndex].trim()
+            val rawText = parts[textIndex]
+                .replace(
+                    oldValue = "\\N",
+                    newValue = " ",
+                )
+                .replace(
+                    oldValue = "\\n",
+                    newValue = " ",
+                )
+                .replace(
+                    oldValue = "\\h",
+                    newValue = " ",
+                )
+            val cleaned = cleanDialogueText(raw = rawText)
+            if (cleaned.isNotEmpty()) {
+                cues.add(
+                    SubSourcePreviewLine(
+                        timestamp = formatShortTimestamp(rawStart),
+                        text = cleaned,
+                    ),
+                )
+                if (cues.size >= maxLines) break
+            }
+        }
+        return cues
+    }
+
+    private fun cleanDialogueText(raw: String): String = raw
+        .replace(
+            regex = assOverrideTagRegex,
+            replacement = "",
+        )
+        .replace(
+            regex = htmlTagRegex,
+            replacement = "",
+        )
+        .replace(
+            regex = whitespaceRegex,
+            replacement = " ",
+        )
+        .trim()
+
+    private fun formatShortTimestamp(raw: String): String {
+        val normalized = raw
+            .trim()
+            .replace(
+                oldChar = ',',
+                newChar = '.',
+            )
+        val mainPart = normalized.substringBefore('.')
+        val fracPart = normalized
+            .substringAfter(
+                delimiter = '.',
+                missingDelimiterValue = "",
+            )
+        val segments = mainPart.split(':')
+        val paddedMain = when (segments.size) {
+            3 -> String.format(
+                Locale.ROOT,
+                "%02d:%02d:%02d",
+                segments[0].toIntOrNull() ?: 0,
+                segments[1].toIntOrNull() ?: 0,
+                segments[2].toIntOrNull() ?: 0,
+            )
+
+            2 -> String.format(
+                Locale.ROOT,
+                "00:%02d:%02d",
+                segments[0].toIntOrNull() ?: 0,
+                segments[1].toIntOrNull() ?: 0,
+            )
+
+            else -> mainPart
+        }
+        return if (fracPart.isNotEmpty()) {
+            "$paddedMain.${fracPart.first()}"
+        } else {
+            paddedMain
+        }
+    }
 }

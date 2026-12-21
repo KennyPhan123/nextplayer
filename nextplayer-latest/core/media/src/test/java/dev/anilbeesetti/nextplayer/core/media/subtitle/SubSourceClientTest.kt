@@ -306,7 +306,12 @@ class SubSourceClientTest {
                     """"hearingImpaired":false,"foreignParts":false,"framerate":"23.976",""" +
                     """"productionType":"retail","releaseType":"bluray","downloads":124,""" +
                     """"rating":{"good":2,"bad":0,"total":2},""" +
-                    """"contributors":[{"id":1,"displayname":"uploader"}],"createdAt":"2026-01-01"}]}"""
+                    """"preview":"1\n00:01:25,041 --> 00:01:26,708\n""" +
+                    """N&#224;y, l&#7841;i &#273;&#226;y.\n\n""" +
+                    """2\n00:01:26,793 --> 00:01:29,044\n""" +
+                    """<i>C&#243; ng&#432;&#7901;i</i>\n\n3\n",""" +
+                    """"contributors":[{"id":1,"displayname":"uploader"}],""" +
+                    """"createdAt":"2026-01-01"}]}"""
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 exchange.responseHeaders.add(
                     "Content-Type",
@@ -383,6 +388,19 @@ class SubSourceClientTest {
                 "uploader",
                 sub.uploaderName,
             )
+            assertEquals(
+                listOf(
+                    SubSourcePreviewLine(
+                        timestamp = "00:01:25.0",
+                        text = "Này, lại đây.",
+                    ),
+                    SubSourcePreviewLine(
+                        timestamp = "00:01:26.7",
+                        text = "Có người",
+                    ),
+                ),
+                sub.previewLines,
+            )
 
             val extracted = client.downloadSubtitleFiles(
                 subtitle = sub,
@@ -438,6 +456,40 @@ class SubSourceClientTest {
             "",
             maskSubSourceApiKey(""),
         )
+    }
+
+    @Test
+    fun previewParser_handlesSrtAssAndTruncatedHeaders() {
+        val srt = "\uFEFF1\r\n00:02:09,752 --> 00:02:12,296\r\n" +
+            "{\\an8}<i>First line\r\nsecond line</i>\r\n\r\n2\r\n"
+        val srtLines = SubSourcePreviewParser.parse(rawPreview = srt)
+        assertEquals(
+            listOf(
+                SubSourcePreviewLine(
+                    timestamp = "00:02:09.7",
+                    text = "First line second line",
+                ),
+            ),
+            srtLines,
+        )
+
+        val ass = "[Script Info]\nTitle: Demo\n\n[Events]\n" +
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+            "Dialogue: 0,0:00:08.63,0:00:15.36,Default,,0,0,0,,<FONT COLOR=\"#FFF\">" +
+            "Line one\\NLine two\n"
+        val assLines = SubSourcePreviewParser.parse(rawPreview = ass)
+        assertEquals(
+            listOf(
+                SubSourcePreviewLine(
+                    timestamp = "00:00:08.6",
+                    text = "Line one Line two",
+                ),
+            ),
+            assLines,
+        )
+
+        val headerOnly = "[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nStyle: Default"
+        assertTrue(SubSourcePreviewParser.parse(rawPreview = headerOnly).isEmpty())
     }
 
     private fun createZip(vararg entries: Pair<String, String>): ByteArray {

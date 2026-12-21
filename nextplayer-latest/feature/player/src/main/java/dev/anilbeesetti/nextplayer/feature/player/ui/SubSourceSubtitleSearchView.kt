@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,6 +62,7 @@ import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceError
 import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceException
 import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceLanguages
 import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceMedia
+import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourcePreviewLine
 import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceQueryParser
 import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceSort
 import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceSubtitle
@@ -110,6 +113,7 @@ fun BoxScope.SubSourceSubtitleSearchView(
     var errorMessage by remember { mutableStateOf<String?>(value = null) }
     var hasSearched by remember { mutableStateOf(value = false) }
     var autoSearchedForTitle by remember { mutableStateOf<String?>(value = null) }
+    var expandedPreviewId by remember { mutableStateOf<Long?>(value = null) }
 
     var keyInput by remember { mutableStateOf(value = "") }
 
@@ -121,6 +125,7 @@ fun BoxScope.SubSourceSubtitleSearchView(
         scope.launch {
             isLoadingSubtitles = true
             errorMessage = null
+            expandedPreviewId = null
             val result = client.listSubtitles(
                 movieId = movie.movieId,
                 language = language.ifBlank { null },
@@ -148,6 +153,7 @@ fun BoxScope.SubSourceSubtitleSearchView(
             hasSearched = true
             selectedMovie = null
             subtitles = emptyList()
+            expandedPreviewId = null
             activeSubtitleForFiles = null
             archiveFiles = emptyList()
 
@@ -588,7 +594,16 @@ fun BoxScope.SubSourceSubtitleSearchView(
                                 SubtitleResultRow(
                                     subtitle = subtitle,
                                     isMatch = isMatch,
+                                    isPreviewExpanded = expandedPreviewId == subtitle.subtitleId,
                                     enabled = !isDownloading,
+                                    onTogglePreview = {
+                                        expandedPreviewId =
+                                            if (expandedPreviewId == subtitle.subtitleId) {
+                                                null
+                                            } else {
+                                                subtitle.subtitleId
+                                            }
+                                    },
                                     onClick = { downloadSubtitle(subtitle) },
                                 )
                                 HorizontalDivider(
@@ -699,7 +714,9 @@ private fun MovieResultRow(
 private fun SubtitleResultRow(
     subtitle: SubSourceSubtitle,
     isMatch: Boolean,
+    isPreviewExpanded: Boolean,
     enabled: Boolean,
+    onTogglePreview: () -> Unit,
     onClick: () -> Unit,
 ) {
     Column(
@@ -732,6 +749,33 @@ private fun SubtitleResultRow(
                     text = stringResource(R.string.subsource_match_badge),
                     highlighted = true,
                 )
+            }
+            if (subtitle.previewLines.isNotEmpty()) {
+                IconButton(
+                    onClick = onTogglePreview,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPreviewExpanded) {
+                            NextIcons.VisibilityOff
+                        } else {
+                            NextIcons.Visibility
+                        },
+                        contentDescription = stringResource(
+                            if (isPreviewExpanded) {
+                                R.string.subsource_preview_hide
+                            } else {
+                                R.string.subsource_preview_show
+                            },
+                        ),
+                        tint = if (isPreviewExpanded) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         Row(
@@ -779,6 +823,57 @@ private fun SubtitleResultRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        AnimatedVisibility(
+            visible = isPreviewExpanded && subtitle.previewLines.isNotEmpty(),
+        ) {
+            SubtitlePreviewBox(
+                lines = subtitle.previewLines,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitlePreviewBox(
+    lines: List<SubSourcePreviewLine>,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = 10.dp,
+                vertical = 8.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            lines.forEach { cue ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = cue.timestamp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = cue.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(weight = 1f),
+                    )
+                }
+            }
         }
     }
 }

@@ -305,6 +305,9 @@ class SubSourceClient(
                 ratingBad = ratingObj?.intOrNull("bad") ?: 0,
                 uploaderName = uploader,
                 createdAt = obj.stringOrNull("createdAt")?.takeIf { it.isNotBlank() },
+                previewLines = SubSourcePreviewParser.parse(
+                    rawPreview = obj.stringOrNull("preview")?.let(::decodeHtmlEntities),
+                ),
             )
         }
     }
