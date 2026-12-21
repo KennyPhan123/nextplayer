@@ -645,14 +645,40 @@ object SubSourcePreviewParser {
     private val htmlTagRegex = Regex(pattern = "<[^>]+>")
     private val whitespaceRegex = Regex(pattern = "\\s+")
     private val cueNumberRegex = Regex(pattern = "^\\d+$")
+    private val controlCharsRegex = Regex(pattern = "[\\u0001-\\u0008\\u000B\\u000C\\u000E-\\u001F]")
 
     fun parse(
         rawPreview: String?,
         maxLines: Int = DEFAULT_MAX_LINES,
     ): List<SubSourcePreviewLine> {
         if (rawPreview.isNullOrBlank() || maxLines <= 0) return emptyList()
-        val normalized = rawPreview
-            .removePrefix(prefix = "\uFEFF")
+        val hadNulBytes = rawPreview.contains('\u0000')
+        val recovered = if (hadNulBytes) {
+            rawPreview
+                .replace(
+                    oldValue = "\u0010\u0001",
+                    newValue = "Đ",
+                )
+                .replace(
+                    oldValue = "\u0011\u0001",
+                    newValue = "đ",
+                )
+                .replace(
+                    oldValue = "\u0000",
+                    newValue = "",
+                )
+        } else {
+            rawPreview
+        }
+        val normalized = recovered
+            .trimStart(
+                '\uFEFF',
+                '\uFFFD',
+            )
+            .replace(
+                regex = controlCharsRegex,
+                replacement = "",
+            )
             .replace(
                 oldValue = "\r\n",
                 newValue = "\n",

@@ -490,6 +490,23 @@ class SubSourceClientTest {
 
         val headerOnly = "[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nStyle: Default"
         assertTrue(SubSourcePreviewParser.parse(rawPreview = headerOnly).isEmpty())
+
+        val utf16DecodedAsUtf8 = "\uFFFD\uFFFD1\u0000\r\u0000\n\u0000" +
+            "0\u00000\u0000:\u00000\u00000\u0000:\u00005\u00004\u0000,\u0000" +
+            "1\u00003\u00007\u0000 \u0000-\u0000-\u0000>\u0000 \u0000" +
+            "0\u00000\u0000:\u00000\u00000\u0000:\u00005\u00008\u0000,\u0000" +
+            "2\u00009\u00007\u0000\r\u0000\n\u0000" +
+            "\u0010\u0001\uFFFD\u0000y\u0000 \u0000l\u0000\uFFFD\u0000"
+        val recovered = SubSourcePreviewParser.parse(rawPreview = utf16DecodedAsUtf8)
+        assertEquals(
+            listOf(
+                SubSourcePreviewLine(
+                    timestamp = "00:00:54.1",
+                    text = "Đ\uFFFDy l\uFFFD",
+                ),
+            ),
+            recovered,
+        )
     }
 
     private fun createZip(vararg entries: Pair<String, String>): ByteArray {
