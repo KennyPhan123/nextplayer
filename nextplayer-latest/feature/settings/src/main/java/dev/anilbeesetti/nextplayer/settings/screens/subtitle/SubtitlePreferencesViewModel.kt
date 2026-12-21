@@ -71,6 +71,14 @@ class SubtitlePreferencesViewModel(
                 toggleUseSystemCaptionStyle()
 
             is SubtitlePreferencesUiEvent.ResetSubtitlePosition -> resetSubtitlePosition()
+
+            is SubtitlePreferencesUiEvent.UpdateSubSourceApiKey -> updateSubSourceApiKey(
+                action.value,
+            )
+
+            is SubtitlePreferencesUiEvent.UpdateSubSourceLanguage -> updateSubSourceLanguage(
+                action.value,
+            )
         }
     }
 
@@ -149,6 +157,22 @@ class SubtitlePreferencesViewModel(
             }
         }
     }
+
+    private fun updateSubSourceApiKey(value: String) {
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences {
+                it.copy(subSourceApiKey = value.trim())
+            }
+        }
+    }
+
+    private fun updateSubSourceLanguage(value: String) {
+        viewModelScope.launch {
+            preferencesRepository.updatePlayerPreferences {
+                it.copy(subSourceLanguage = value)
+            }
+        }
+    }
 }
 
 @Stable
@@ -161,6 +185,8 @@ sealed interface SubtitlePreferenceDialog {
     data object SubtitleLanguageDialog : SubtitlePreferenceDialog
     data object SubtitleFontDialog : SubtitlePreferenceDialog
     data object SubtitleEncodingDialog : SubtitlePreferenceDialog
+    data object SubSourceApiKeyDialog : SubtitlePreferenceDialog
+    data object SubSourceLanguageDialog : SubtitlePreferenceDialog
 }
 
 sealed interface SubtitlePreferencesUiEvent {
@@ -177,4 +203,6 @@ sealed interface SubtitlePreferencesUiEvent {
     data class UpdateSubtitleEncoding(val value: String) : SubtitlePreferencesUiEvent
     data object ToggleUseSystemCaptionStyle : SubtitlePreferencesUiEvent
     data object ResetSubtitlePosition : SubtitlePreferencesUiEvent
+    data class UpdateSubSourceApiKey(val value: String) : SubtitlePreferencesUiEvent
+    data class UpdateSubSourceLanguage(val value: String) : SubtitlePreferencesUiEvent
 }

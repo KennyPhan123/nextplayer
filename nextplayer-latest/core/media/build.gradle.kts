@@ -34,6 +34,7 @@ dependencies {
     implementation(libs.androidx.activity.ktx)
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
 
     // Network protocols + local streaming proxy
     implementation(libs.smbj)

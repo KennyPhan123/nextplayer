@@ -259,5 +259,16 @@ class PlayerViewModelTest {
                 queueState,
                 viewModel.state.value.screenshotQueueState,
             )
+
+            viewModel.onAction(PlayerAction.UpdateSubSourceApiKey(apiKey = "  sk_dummy_1234  "))
+            runCurrent()
+            assertEquals(
+                "sk_dummy_1234",
+                preferences.playerPreferences.value.subSourceApiKey,
+            )
+            assertEquals(
+                "sk_dummy_1234",
+                viewModel.state.value.playerPreferences.subSourceApiKey,
+            )
         }
 }

@@ -29,10 +29,11 @@ class SettingsBackupCodecTest {
 
     @Test
     fun exportIncludesDefaultsAndOmitsDeprecatedAndSensitiveFields() {
+        val sensitivePlayer = player.copy(subSourceApiKey = "sk_test_do_not_export")
         val root = Json.parseToJsonElement(
             codec.encode(
                 application,
-                player,
+                sensitivePlayer,
             ),
         ).jsonObject
 
@@ -48,6 +49,7 @@ class SettingsBackupCodecTest {
         )
         assertTrue(root.getValue("playerPreferences").jsonObject.containsKey("subtitleTextSize"))
         assertFalse(root.getValue("playerPreferences").jsonObject.containsKey("useSwipeControls"))
+        assertFalse(root.getValue("playerPreferences").jsonObject.containsKey("subSourceApiKey"))
         assertFalse(root.containsKey("networkConnections"))
         assertFalse(root.containsKey("sshKeys"))
     }
@@ -74,7 +76,7 @@ class SettingsBackupCodecTest {
     @Test
     fun missingUnknownAndDeprecatedFieldsPreserveCurrentSettings() {
         val restored = decode(
-            """{"version":999,"playerPreferences":{"autoplay":true,"futureSetting":42,"useSwipeControls":false}}""",
+            """{"version":999,"playerPreferences":{"autoplay":true,"futureSetting":42,"useSwipeControls":false,"subSourceApiKey":"sk_import_ignored"}}""",
         )
 
         assertEquals(

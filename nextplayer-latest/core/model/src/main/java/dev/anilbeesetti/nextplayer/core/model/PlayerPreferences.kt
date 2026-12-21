@@ -67,6 +67,9 @@ data class PlayerPreferences(
     val subtitlePinToVideo: Boolean = true,
     // Vertical distance from the default subtitle spot, as a fraction of the player height.
     val subtitleOffsetY: Float = 0f,
+    // Stored locally only; excluded from settings backup exports.
+    val subSourceApiKey: String = "",
+    val subSourceLanguage: String = "",
 ) {
 
     companion object {

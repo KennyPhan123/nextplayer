@@ -26,7 +26,10 @@ internal fun BoxScope.OverlayShowView(
     independentAxisZoom: Boolean = true,
     enableVolumeBoost: Boolean = false,
     centerMixLevelDb: Int = PlayerPreferences.DEFAULT_CENTER_MIX_LEVEL_DB,
+    val videoTitle: String = "",
     subtitlePinToVideo: Boolean = true,
+    subSourceApiKey: String = "",
+    subSourceDefaultLanguage: String = "",
     screenshotPngCompression: Int = PlayerPreferences.DEFAULT_SCREENSHOT_PNG_COMPRESSION,
     screenshotQueueState: ScreenshotQueueState = ScreenshotQueueState(),
     chapters: List<Chapter>,
@@ -49,6 +52,8 @@ internal fun BoxScope.OverlayShowView(
     onEnableVolumeBoostChanged: (Boolean) -> Unit = {},
     onCenterMixLevelChanged: (Int) -> Unit = {},
     onSubtitlePinToVideoChanged: (Boolean) -> Unit = {},
+    onSaveSubSourceApiKey: (String) -> Unit = {},
+    onSubSourceSubtitleDownloaded: (Uri, String) -> Unit = { _, _ -> },
     onScreenshotPngCompressionChanged: (Int) -> Unit = {},
     hdrEnabled: Boolean = false,
     hdrSwitchInProgress: Boolean = false,
@@ -90,8 +95,20 @@ internal fun BoxScope.OverlayShowView(
         player = player,
         subtitlePinToVideo = subtitlePinToVideo,
         onSelectSubtitleClick = onSelectSubtitleClick,
+        onSearchSubSourceClick = { onShowOverlay(OverlayView.SUBSOURCE_SUBTITLE_SEARCH) },
         onSubtitlePinToVideoChanged = onSubtitlePinToVideoChanged,
         onEvent = onSubtitleOptionEvent,
+        onDismiss = onDismiss,
+    )
+
+    SubSourceSubtitleSearchView(
+        show = overlayView == OverlayView.SUBSOURCE_SUBTITLE_SEARCH,
+        videoTitle = videoTitle,
+        apiKey = subSourceApiKey,
+        defaultLanguage = subSourceDefaultLanguage,
+        onSaveApiKey = onSaveSubSourceApiKey,
+        onSubtitleReady = onSubSourceSubtitleDownloaded,
+        onBack = { onShowOverlay(OverlayView.SUBTITLE_SELECTOR) },
         onDismiss = onDismiss,
     )
 
@@ -167,4 +184,5 @@ enum class OverlayView {
     MORE_OPTIONS,
     PLAYBACK_STATS,
     FRAME_NAVIGATION,
+    SUBSOURCE_SUBTITLE_SEARCH,
 }

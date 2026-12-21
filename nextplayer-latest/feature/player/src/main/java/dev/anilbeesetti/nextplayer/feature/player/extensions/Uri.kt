@@ -12,16 +12,33 @@ import dev.anilbeesetti.nextplayer.core.common.extensions.getFilenameFromUri
 import java.nio.charset.Charset
 
 fun Uri.getSubtitleMime(): String = when {
-    path?.endsWith(suffix = ".ssa") == true || path?.endsWith(suffix = ".ass") == true -> {
+    path?.endsWith(
+        suffix = ".ssa",
+        ignoreCase = true,
+    ) == true || path?.endsWith(
+        suffix = ".ass",
+        ignoreCase = true,
+    ) == true -> {
         MimeTypes.TEXT_SSA
     }
 
-    path?.endsWith(suffix = ".vtt") == true -> {
+    path?.endsWith(
+        suffix = ".vtt",
+        ignoreCase = true,
+    ) == true -> {
         MimeTypes.TEXT_VTT
     }
 
-    path?.endsWith(suffix = ".ttml") == true || path?.endsWith(suffix = ".xml") == true ||
-        path?.endsWith(suffix = ".dfxp") == true -> {
+    path?.endsWith(
+        suffix = ".ttml",
+        ignoreCase = true,
+    ) == true || path?.endsWith(
+        suffix = ".xml",
+        ignoreCase = true,
+    ) == true || path?.endsWith(
+        suffix = ".dfxp",
+        ignoreCase = true,
+    ) == true -> {
         MimeTypes.APPLICATION_TTML
     }
 

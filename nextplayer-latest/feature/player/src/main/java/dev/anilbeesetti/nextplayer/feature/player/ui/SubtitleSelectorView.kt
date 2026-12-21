@@ -64,6 +64,7 @@ fun BoxScope.SubtitleSelectorView(
     player: Player,
     subtitlePinToVideo: Boolean = true,
     onSelectSubtitleClick: () -> Unit,
+    onSearchSubSourceClick: () -> Unit = {},
     onSubtitlePinToVideoChanged: (Boolean) -> Unit = {},
     onEvent: (SubtitleOptionsEvent) -> Unit = {},
     onDismiss: () -> Unit,
@@ -119,6 +120,11 @@ fun BoxScope.SubtitleSelectorView(
                     onDismiss()
                 },
             ) { Text(text = stringResource(R.string.open_subtitle)) }
+            Spacer(modifier = Modifier.size(8.dp))
+            FilledTonalButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSearchSubSourceClick,
+            ) { Text(text = stringResource(R.string.subsource_search_button)) }
             Spacer(modifier = Modifier.size(16.dp))
             HorizontalDivider()
             Spacer(modifier = Modifier.size(8.dp))

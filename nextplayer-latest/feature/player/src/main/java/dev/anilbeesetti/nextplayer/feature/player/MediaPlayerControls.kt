@@ -32,9 +32,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import dev.anilbeesetti.nextplayer.core.common.extensions.getMediaContentUri
 import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
+import dev.anilbeesetti.nextplayer.core.media.subtitle.SubSourceLanguages
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.components.requestFocusUntilLanded
 import dev.anilbeesetti.nextplayer.core.ui.components.thenIf
+import dev.anilbeesetti.nextplayer.feature.player.service.addSubtitleTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.captureOriginalFrame
 import dev.anilbeesetti.nextplayer.feature.player.state.ControlsVisibilityState
 import dev.anilbeesetti.nextplayer.feature.player.state.SeekGestureState
@@ -104,7 +106,8 @@ internal fun MediaPlayerControls(
         if (isInPictureInPicture &&
             (
                 overlayView == OverlayView.PLAYBACK_STATS ||
-                    overlayView == OverlayView.FRAME_NAVIGATION
+                    overlayView == OverlayView.FRAME_NAVIGATION ||
+                    overlayView == OverlayView.SUBSOURCE_SUBTITLE_SEARCH
                 )
         ) {
             overlayView = null
@@ -293,7 +296,13 @@ internal fun MediaPlayerControls(
                 independentAxisZoom = playerPreferences.independentAxisZoom,
                 enableVolumeBoost = playerPreferences.enableVolumeBoost,
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
+                videoTitle = state.renamedVideoTitles[videoUri] ?: metadataState.title.orEmpty(),
                 subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
+                subSourceApiKey = playerPreferences.subSourceApiKey,
+                subSourceDefaultLanguage = SubSourceLanguages.resolveDefault(
+                    subSourceLanguage = playerPreferences.subSourceLanguage,
+                    preferredSubtitleLanguage = playerPreferences.preferredSubtitleLanguage,
+                ),
                 screenshotPngCompression = playerPreferences.screenshotPngCompression,
                 screenshotQueueState = state.screenshotQueueState,
                 renamedVideoTitles = state.renamedVideoTitles,
@@ -337,6 +346,12 @@ internal fun MediaPlayerControls(
                 onSubtitlePinToVideoChanged = {
                     onAction(PlayerAction.SetSubtitlePinToVideo(enabled = it))
                 },
+                onSaveSubSourceApiKey = {
+                    onAction(PlayerAction.UpdateSubSourceApiKey(apiKey = it))
+                },
+                onSubSourceSubtitleDownloaded = { uri, _ ->
+                    (player as? MediaController)?.addSubtitleTrack(uri = uri)
+                },
                 onScreenshotPngCompressionChanged = {
                     onAction(PlayerAction.UpdateScreenshotPngCompression(level = it))
                 },
@@ -347,6 +362,9 @@ internal fun MediaPlayerControls(
     BackHandler {
         when {
             overlayView == OverlayView.PLAYBACK_STATS -> showOverlay(OverlayView.MORE_OPTIONS)
+
+            overlayView == OverlayView.SUBSOURCE_SUBTITLE_SEARCH ->
+                showOverlay(OverlayView.SUBTITLE_SELECTOR)
 
             overlayView != null -> dismissOverlay()
 
