@@ -53,7 +53,8 @@ class AudioPreferencesViewModel(
 
             is AudioPreferencesUiEvent.ToggleRequireAudioFocus -> toggleRequireAudioFocus()
 
-            is AudioPreferencesUiEvent.ToggleVolumeBoost -> toggleVolumeBoost()
+            is AudioPreferencesUiEvent.UpdateVolumeAmplification ->
+                updateVolumeAmplification(action.value)
 
             is AudioPreferencesUiEvent.ToggleSmartAudioProcessing -> toggleSmartAudioProcessing()
 
@@ -97,10 +98,20 @@ class AudioPreferencesViewModel(
         }
     }
 
-    private fun toggleVolumeBoost() {
+    private fun updateVolumeAmplification(value: Float) {
+        val sanitized = if (value.isFinite()) {
+            value
+        } else {
+            PlayerPreferences.DEFAULT_VOLUME_AMPLIFICATION_DB
+        }
         viewModelScope.launch {
             preferencesRepository.updatePlayerPreferences {
-                it.copy(enableVolumeBoost = !it.enableVolumeBoost)
+                it.copy(
+                    volumeAmplificationDb = sanitized.coerceIn(
+                        minimumValue = PlayerPreferences.MIN_VOLUME_AMPLIFICATION_DB,
+                        maximumValue = PlayerPreferences.MAX_VOLUME_AMPLIFICATION_DB,
+                    ),
+                )
             }
         }
     }
@@ -145,7 +156,7 @@ sealed interface AudioPreferencesUiEvent {
     data object TogglePauseOnHeadsetDisconnect : AudioPreferencesUiEvent
     data object ToggleShowSystemVolumePanel : AudioPreferencesUiEvent
     data object ToggleRequireAudioFocus : AudioPreferencesUiEvent
-    data object ToggleVolumeBoost : AudioPreferencesUiEvent
+    data class UpdateVolumeAmplification(val value: Float) : AudioPreferencesUiEvent
     data object ToggleSmartAudioProcessing : AudioPreferencesUiEvent
     data class UpdateCenterMixLevel(val value: Int) : AudioPreferencesUiEvent
 }

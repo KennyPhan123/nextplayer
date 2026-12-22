@@ -28,9 +28,6 @@ enum class CustomCommands(val customAction: String) {
     SET_SUBTITLE_SPEED(customAction = "SET_SUBTITLE_SPEED"),
     STOP_PLAYER_SESSION(customAction = "STOP_PLAYER_SESSION"),
     START_BACKGROUND_PLAYBACK(customAction = "START_BACKGROUND_PLAYBACK"),
-    IS_LOUDNESS_GAIN_SUPPORTED(customAction = "IS_LOUDNESS_GAIN_SUPPORTED"),
-    SET_LOUDNESS_GAIN(customAction = "SET_LOUDNESS_GAIN"),
-    GET_LOUDNESS_GAIN(customAction = "GET_LOUDNESS_GAIN"),
     SET_VIDEO_DECODER_MODE(customAction = "SET_VIDEO_DECODER_MODE"),
     SET_HDR_ENABLED(customAction = "SET_HDR_ENABLED"),
     SET_AUDIO_DECODER_MODE(customAction = "SET_AUDIO_DECODER_MODE"),
@@ -66,8 +63,6 @@ enum class CustomCommands(val customAction: String) {
         const val IS_SCRUBBING_MODE_ENABLED_KEY = "is_scrubbing_mode_enabled"
         const val SUBTITLE_DELAY_KEY = "subtitle_delay"
         const val SUBTITLE_SPEED_KEY = "subtitle_speed"
-        const val LOUDNESS_GAIN_KEY = "loudness_gain"
-        const val IS_LOUDNESS_GAIN_SUPPORTED_KEY = "is_loudness_gain_supported"
         internal const val HDR_ENABLED_KEY = "hdr_enabled"
         internal const val HDR_SWITCH_IN_PROGRESS_KEY = "hdr_switch_in_progress"
         internal const val CAN_TOGGLE_HDR_KEY = "can_toggle_hdr"
@@ -213,41 +208,6 @@ fun MediaController.stopPlayerSession() {
     sendCustomCommand(
         CustomCommands.STOP_PLAYER_SESSION.sessionCommand,
         Bundle.EMPTY,
-    )
-}
-
-fun MediaController.setLoudnessGain(gain: Int) {
-    val args = Bundle().apply {
-        putInt(
-            CustomCommands.LOUDNESS_GAIN_KEY,
-            gain,
-        )
-    }
-    sendCustomCommand(
-        CustomCommands.SET_LOUDNESS_GAIN.sessionCommand,
-        args,
-    )
-}
-
-suspend fun MediaController.getLoudnessGain(): Int {
-    val result = sendCustomCommand(
-        CustomCommands.GET_LOUDNESS_GAIN.sessionCommand,
-        Bundle.EMPTY,
-    )
-    return result.await().extras.getInt(
-        CustomCommands.LOUDNESS_GAIN_KEY,
-        0,
-    )
-}
-
-suspend fun MediaController.getIsLoudnessGainSupported(): Boolean {
-    val result = sendCustomCommand(
-        CustomCommands.IS_LOUDNESS_GAIN_SUPPORTED.sessionCommand,
-        Bundle.EMPTY,
-    )
-    return result.await().extras.getBoolean(
-        CustomCommands.IS_LOUDNESS_GAIN_SUPPORTED_KEY,
-        false,
     )
 }
 

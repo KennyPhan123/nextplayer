@@ -259,6 +259,9 @@
     <string name="properties">Properties</string>
     <string name="volume_boost">Volume boost</string>
     <string name="volume_boost_desc">Boost audio volume up to 400% (+60 dB)</string>
+    <string name="volume_amplification">Volume amplification</string>
+    <string name="volume_amplification_db">%1$.1f dB</string>
+    <string name="reset_volume_amplification">Reset volume amplification</string>
     <string name="smart_audio_processing">Smart audio &amp; anti-clipping</string>
     <string name="smart_audio_processing_desc">Enhance 5.1/7.1 dialogue clarity, adapt bass for speakers or headphones, and prevent audio clipping</string>
     <string name="downmix_center_mix_level">Downmix: Center mix level</string>

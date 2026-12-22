@@ -113,7 +113,7 @@ class SettingsBackupCodecTest {
         val restored = decode(
             """{
                 "applicationPreferences":{"newVideoThresholdDays":-1,"thumbnailFramePosition":2},
-                "playerPreferences":{"defaultPlaybackSpeed":100,"seekIncrement":0,"controllerAutoHideTimeout":-1,"subtitleTextSize":1000,"subtitleTextEncoding":"not-a-charset","autoPip":false}
+                "playerPreferences":{"defaultPlaybackSpeed":100,"seekIncrement":0,"controllerAutoHideTimeout":-1,"subtitleTextSize":1000,"subtitleTextEncoding":"not-a-charset","volumeAmplificationDb":75,"enableVolumeBoost":true,"autoPip":false}
             }""",
         )
 

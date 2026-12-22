@@ -95,10 +95,8 @@ class PlayerZoomGesturesTest {
                     videoZoomAndContentScaleState = zoom,
                     volumeAndBrightnessGestureState = VolumeAndBrightnessGestureState(
                         VolumeState(
-                            player,
-                            composeRule.activity,
-                            false,
-                            scope,
+                            context = composeRule.activity,
+                            showVolumePanelIfHeadsetIsOn = false,
                         ),
                         BrightnessState(brightnessActivity),
                         volumeGestureSensitivity = 1f,

@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -29,13 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -43,7 +39,6 @@ import androidx.media3.common.util.UnstableApi
 import dev.anilbeesetti.nextplayer.core.common.extensions.getFilenameFromUri
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import dev.anilbeesetti.nextplayer.core.ui.R
-import dev.anilbeesetti.nextplayer.core.ui.components.NextSwitch
 import dev.anilbeesetti.nextplayer.feature.player.extensions.externalAudio
 import dev.anilbeesetti.nextplayer.feature.player.extensions.externalAudioIndex
 import dev.anilbeesetti.nextplayer.feature.player.extensions.getName
@@ -58,10 +53,10 @@ fun BoxScope.AudioTrackSelectorView(
     modifier: Modifier = Modifier,
     show: Boolean,
     player: Player,
-    enableVolumeBoost: Boolean = false,
+    volumeAmplificationDb: Float = PlayerPreferences.DEFAULT_VOLUME_AMPLIFICATION_DB,
     centerMixLevelDb: Int = PlayerPreferences.DEFAULT_CENTER_MIX_LEVEL_DB,
     onSelectAudioClick: () -> Unit,
-    onEnableVolumeBoostChanged: (Boolean) -> Unit = {},
+    onVolumeAmplificationChanged: (Float) -> Unit = {},
     onCenterMixLevelChanged: (Int) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -128,39 +123,62 @@ fun BoxScope.AudioTrackSelectorView(
 
             Spacer(modifier = Modifier.size(16.dp))
             HorizontalDivider()
-            Spacer(modifier = Modifier.size(8.dp))
+            Spacer(modifier = Modifier.size(12.dp))
 
             Row(
                 modifier = Modifier
-                    .clip(shape = RoundedCornerShape(4.dp))
-                    .toggleable(
-                        value = enableVolumeBoost,
-                        onValueChange = onEnableVolumeBoostChanged,
-                    )
                     .fillMaxWidth()
-                    .padding(
-                        horizontal = 4.dp,
-                        vertical = 8.dp,
-                    )
-                    .semantics(mergeDescendants = true) {},
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(weight = 1f)) {
-                    Text(
-                        text = stringResource(R.string.volume_boost),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Text(
-                        text = stringResource(R.string.volume_boost_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(
+                    text = stringResource(R.string.volume_amplification),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(weight = 1f),
+                )
+                Text(
+                    text = stringResource(
+                        R.string.volume_amplification_db,
+                        volumeAmplificationDb,
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            val minVolumeAmpDb = PlayerPreferences.MIN_VOLUME_AMPLIFICATION_DB
+            val maxVolumeAmpDb = PlayerPreferences.MAX_VOLUME_AMPLIFICATION_DB
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Slider(
+                    value = volumeAmplificationDb.coerceIn(
+                        minimumValue = minVolumeAmpDb,
+                        maximumValue = maxVolumeAmpDb,
+                    ),
+                    valueRange = minVolumeAmpDb..maxVolumeAmpDb,
+                    onValueChange = { value ->
+                        val stepped = value.roundToInt().toFloat()
+                        if (stepped != volumeAmplificationDb) {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onVolumeAmplificationChanged(stepped)
+                        }
+                    },
+                    modifier = Modifier.weight(weight = 1f),
+                )
+                IconButton(
+                    onClick = {
+                        onVolumeAmplificationChanged(
+                            PlayerPreferences.DEFAULT_VOLUME_AMPLIFICATION_DB,
+                        )
+                    },
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_reset),
+                        contentDescription = stringResource(R.string.reset_volume_amplification),
                     )
                 }
-                NextSwitch(
-                    checked = enableVolumeBoost,
-                    onCheckedChange = null,
-                )
             }
 
             Spacer(modifier = Modifier.size(8.dp))

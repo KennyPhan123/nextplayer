@@ -40,18 +40,34 @@ class KodiAudioProcessor : BaseAudioProcessor() {
         private set
 
     @Volatile
-    var gainMillibels: Int = 0
+    var volumeAmplificationDb: Float = DEFAULT_VOLUME_AMPLIFICATION_DB
         set(value) {
-            val clamped = value.coerceIn(
-                minimumValue = 0,
-                maximumValue = MAX_GAIN_MILLIBELS,
+            val sanitized = if (value.isFinite()) value else DEFAULT_VOLUME_AMPLIFICATION_DB
+            val clamped = sanitized.coerceIn(
+                minimumValue = MIN_VOLUME_AMPLIFICATION_DB,
+                maximumValue = MAX_VOLUME_AMPLIFICATION_DB,
             )
             field = clamped
+            // Matches Kodi VideoPlayerAudio.cpp / GUIDialogAudioSettings.cpp:
+            // long drc = (long)(m_VolumeAmplification * 100)
+            gainMillibels = (clamped * 100.0f).roundToInt()
+        }
+
+    @Volatile
+    var gainMillibels: Int = VOLUME_DRC_MINIMUM
+        set(value) {
+            val clamped = value.coerceIn(
+                minimumValue = VOLUME_DRC_MINIMUM,
+                maximumValue = VOLUME_DRC_MAXIMUM,
+            )
+            field = clamped
+            // Matches Kodi AudioSinkAE::SetDynamicRangeCompression & CAELimiter::SetAmplification:
+            // SetAmplification(powf(10.0f, (float)drc / 2000.0f)) clamped to [0.0f, 1000.0f]
             amplify = if (clamped == 0) {
                 1.0f
             } else {
                 10.0f.pow(clamped / 2000.0f).coerceIn(
-                    minimumValue = 1.0f,
+                    minimumValue = 0.0f,
                     maximumValue = MAX_AMPLIFICATION,
                 )
             }
@@ -151,7 +167,10 @@ class KodiAudioProcessor : BaseAudioProcessor() {
         val isSmart = smartAudioEnabled
         val currentCenterGain = centerMixGain
         val currentAmplify = amplify
-        val useLimiter = isSmart || currentAmplify > 1.0001f || centerMixLevelDb > 0
+        val useLimiter = isSmart || currentAmplify != 1.0f || centerMixLevelDb > 0
+        if (!useLimiter && attenuation < 1.0f) {
+            resetLimiterState()
+        }
         val shouldDownmixToStereo =
             inChannels > 2 && activeRoute != AudioOutputRouteMode.MULTICHANNEL_OR_SPATIAL
 
@@ -271,7 +290,10 @@ class KodiAudioProcessor : BaseAudioProcessor() {
         val isSmart = smartAudioEnabled
         val currentCenterGain = centerMixGain
         val currentAmplify = amplify
-        val useLimiter = isSmart || currentAmplify > 1.0001f || centerMixLevelDb > 0
+        val useLimiter = isSmart || currentAmplify != 1.0f || centerMixLevelDb > 0
+        if (!useLimiter && attenuation < 1.0f) {
+            resetLimiterState()
+        }
         val shouldDownmixToStereo =
             inChannels > 2 && activeRoute != AudioOutputRouteMode.MULTICHANNEL_OR_SPATIAL
 
@@ -347,15 +369,15 @@ class KodiAudioProcessor : BaseAudioProcessor() {
             }
         }
 
+        // Matches Kodi CAELimiter::Run (xbmc/cores/AudioEngine/Utils/AELimiter.cpp)
         val sample = highest * currentAmplify
         if (sample * attenuation > LIMITER_CEILING) {
             attenuation = LIMITER_CEILING / sample
-            holdCounter = (sampleRate * LIMITER_HOLD_SECONDS).roundToInt()
-            val normalizedPeak = min(
-                a = sample / LIMITER_CEILING,
-                b = 10000.0f,
-            )
-            increase = normalizedPeak.pow(1.0f / (LIMITER_RELEASE_SECONDS * sampleRate))
+            holdCounter = (sampleRate.toDouble() * LIMITER_HOLD_SECONDS).roundToInt()
+            increase = min(
+                a = sample,
+                b = LIMITER_MAX_PEAK,
+            ).pow(1.0f / (LIMITER_RELEASE_SECONDS * sampleRate))
         }
 
         val currentAttenuation = attenuation
@@ -513,9 +535,15 @@ class KodiAudioProcessor : BaseAudioProcessor() {
     }
 
     companion object {
-        // Matches Kodi's VOLUME_DRC_MAXIMUM = 6000 (+60.0 dB = 1000.0f linear amplification)
-        const val MAX_GAIN_MILLIBELS = 6000
+        // Matches Kodi's MediaSettings.h: VOLUME_DRC_MINIMUM = 0, VOLUME_DRC_MAXIMUM = 6000
+        // (+60.0 dB = 1000.0f linear amplification in CAELimiter::SetAmplification)
+        const val VOLUME_DRC_MINIMUM = 0
+        const val VOLUME_DRC_MAXIMUM = 6000
+        const val MAX_GAIN_MILLIBELS = VOLUME_DRC_MAXIMUM
         const val MAX_AMPLIFICATION = 1000.0f
+        const val DEFAULT_VOLUME_AMPLIFICATION_DB = 0.0f
+        const val MIN_VOLUME_AMPLIFICATION_DB = 0.0f
+        const val MAX_VOLUME_AMPLIFICATION_DB = 60.0f
 
         // Matches Kodi's Downmix: Center mix level (-10 dB to +30 dB, default 0 dB)
         const val DEFAULT_CENTER_MIX_LEVEL_DB = 0
@@ -524,10 +552,11 @@ class KodiAudioProcessor : BaseAudioProcessor() {
 
         private const val MAX_CHANNELS = 16
 
-        // Kodi CAELimiter constants (from AdvancedSettings.cpp)
+        // Exact Kodi CAELimiter constants (AdvancedSettings.cpp & AELimiter.cpp)
         const val LIMITER_HOLD_SECONDS = 0.025f
         const val LIMITER_RELEASE_SECONDS = 0.100f
-        const val LIMITER_CEILING = 0.98f
+        const val LIMITER_CEILING = 1.0f
+        const val LIMITER_MAX_PEAK = 10000.0f
 
         // Downmix coefficients
         const val ITU_CENTER_GAIN = 0.70710677f

@@ -269,6 +269,8 @@ internal class SettingsBackupCodec(private val subtitleEncodings: Set<String>) {
 
             "minDurationForFastSeek" -> number != null && number >= 0
 
+            "volumeAmplificationDb" -> number != null && number in 0.0..60.0
+
             "centerMixLevelDb" -> number != null && number in -10.0..30.0
 
             "screenshotPngCompression" -> number != null && number in 0.0..9.0

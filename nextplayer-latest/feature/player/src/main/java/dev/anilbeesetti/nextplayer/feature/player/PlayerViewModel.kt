@@ -109,7 +109,7 @@ class PlayerViewModel(
 
             is PlayerAction.SetIndependentAxisZoom -> setIndependentAxisZoom(action.enabled)
 
-            is PlayerAction.SetEnableVolumeBoost -> setEnableVolumeBoost(action.enabled)
+            is PlayerAction.UpdateVolumeAmplification -> updateVolumeAmplification(action.levelDb)
 
             is PlayerAction.UpdateCenterMixLevel -> updateCenterMixLevel(action.levelDb)
 
@@ -258,10 +258,19 @@ class PlayerViewModel(
         }
     }
 
-    private fun setEnableVolumeBoost(enabled: Boolean) {
+    private fun updateVolumeAmplification(levelDb: Float) {
+        val sanitized = if (levelDb.isFinite()) {
+            levelDb
+        } else {
+            PlayerPreferences.DEFAULT_VOLUME_AMPLIFICATION_DB
+        }
+        val clamped = sanitized.coerceIn(
+            minimumValue = PlayerPreferences.MIN_VOLUME_AMPLIFICATION_DB,
+            maximumValue = PlayerPreferences.MAX_VOLUME_AMPLIFICATION_DB,
+        )
         viewModelScope.launch {
             preferencesRepository.updatePlayerPreferences {
-                it.copy(enableVolumeBoost = enabled)
+                it.copy(volumeAmplificationDb = clamped)
             }
         }
     }
@@ -339,7 +348,7 @@ sealed interface PlayerAction {
     data class OnSubtitleOptionEvent(val event: SubtitleOptionsEvent) : PlayerAction
     data class SetEnablePanGesture(val enabled: Boolean) : PlayerAction
     data class SetIndependentAxisZoom(val enabled: Boolean) : PlayerAction
-    data class SetEnableVolumeBoost(val enabled: Boolean) : PlayerAction
+    data class UpdateVolumeAmplification(val levelDb: Float) : PlayerAction
     data class UpdateCenterMixLevel(val levelDb: Int) : PlayerAction
     data class SetSubtitlePinToVideo(val enabled: Boolean) : PlayerAction
     data class UpdateSubSourceApiKey(val apiKey: String) : PlayerAction

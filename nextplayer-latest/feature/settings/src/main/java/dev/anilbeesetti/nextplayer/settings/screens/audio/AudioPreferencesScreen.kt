@@ -142,12 +142,52 @@ private fun AudioPreferencesScreenContent(
                     isChecked = state.preferences.showSystemVolumePanel,
                     onClick = { onAction(AudioPreferencesUiEvent.ToggleShowSystemVolumePanel) },
                 )
-                PreferenceSwitch(
-                    title = stringResource(id = R.string.volume_boost),
-                    description = stringResource(id = R.string.volume_boost_desc),
+                val minVolumeAmpDb = PlayerPreferences.MIN_VOLUME_AMPLIFICATION_DB
+                val maxVolumeAmpDb = PlayerPreferences.MAX_VOLUME_AMPLIFICATION_DB
+                PreferenceSlider(
+                    title = stringResource(id = R.string.volume_amplification),
+                    description = stringResource(
+                        id = R.string.volume_amplification_db,
+                        state.preferences.volumeAmplificationDb,
+                    ),
                     icon = NextIcons.VolumeUp,
-                    isChecked = state.preferences.enableVolumeBoost,
-                    onClick = { onAction(AudioPreferencesUiEvent.ToggleVolumeBoost) },
+                    value = state.preferences.volumeAmplificationDb.coerceIn(
+                        minimumValue = minVolumeAmpDb,
+                        maximumValue = maxVolumeAmpDb,
+                    ),
+                    valueRange = minVolumeAmpDb..maxVolumeAmpDb,
+                    onValueChange = {
+                        onAction(
+                            AudioPreferencesUiEvent.UpdateVolumeAmplification(
+                                value = it.roundToInt().toFloat(),
+                            ),
+                        )
+                    },
+                    onReset = {
+                        onAction(
+                            AudioPreferencesUiEvent.UpdateVolumeAmplification(
+                                value = PlayerPreferences.DEFAULT_VOLUME_AMPLIFICATION_DB,
+                            ),
+                        )
+                    },
+                    trailingContent = {
+                        FilledIconButton(
+                            onClick = {
+                                onAction(
+                                    AudioPreferencesUiEvent.UpdateVolumeAmplification(
+                                        value = PlayerPreferences.DEFAULT_VOLUME_AMPLIFICATION_DB,
+                                    ),
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = NextIcons.History,
+                                contentDescription = stringResource(
+                                    id = R.string.reset_volume_amplification,
+                                ),
+                            )
+                        }
+                    },
                 )
                 PreferenceSwitch(
                     title = stringResource(id = R.string.smart_audio_processing),

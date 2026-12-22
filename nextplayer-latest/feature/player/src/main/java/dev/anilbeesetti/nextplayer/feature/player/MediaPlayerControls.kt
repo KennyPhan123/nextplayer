@@ -294,7 +294,7 @@ internal fun MediaPlayerControls(
                 videoContentScale = videoZoomAndContentScaleState.videoContentScale,
                 enablePanGesture = playerPreferences.enablePanGesture,
                 independentAxisZoom = playerPreferences.independentAxisZoom,
-                enableVolumeBoost = playerPreferences.enableVolumeBoost,
+                volumeAmplificationDb = playerPreferences.volumeAmplificationDb,
                 centerMixLevelDb = playerPreferences.centerMixLevelDb,
                 videoTitle = state.renamedVideoTitles[videoUri] ?: metadataState.title.orEmpty(),
                 subtitlePinToVideo = playerPreferences.subtitlePinToVideo,
@@ -339,8 +339,8 @@ internal fun MediaPlayerControls(
                 onIndependentAxisZoomChanged = {
                     onAction(PlayerAction.SetIndependentAxisZoom(enabled = it))
                 },
-                onEnableVolumeBoostChanged = {
-                    onAction(PlayerAction.SetEnableVolumeBoost(enabled = it))
+                onVolumeAmplificationChanged = {
+                    onAction(PlayerAction.UpdateVolumeAmplification(levelDb = it))
                 },
                 onCenterMixLevelChanged = {
                     onAction(PlayerAction.UpdateCenterMixLevel(levelDb = it))

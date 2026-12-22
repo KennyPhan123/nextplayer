@@ -171,7 +171,6 @@ class PlayerService : MediaSessionService() {
 
     private val kodiAudioProcessor = KodiAudioProcessor()
     private var audioOutputRouteDetector: AudioOutputRouteDetector? = null
-    private var currentVolumeGain: Int = 0
 
     private lateinit var decoderManager: DecoderManager
     private lateinit var trackSelector: DefaultTrackSelector
@@ -679,28 +678,6 @@ class PlayerService : MediaSessionService() {
                 }
             }
         }
-
-        override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            super.onAudioSessionIdChanged(audioSessionId)
-            if (!playerPreferences.enableVolumeBoost) return
-            if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
-            if (currentVolumeGain > 0) {
-                setEnhancerTargetGain(gain = currentVolumeGain)
-            }
-        }
-    }
-
-    private fun setEnhancerTargetGain(gain: Int) {
-        val targetGain = if (playerPreferences.enableVolumeBoost) {
-            gain.coerceIn(
-                minimumValue = 0,
-                maximumValue = KodiAudioProcessor.MAX_GAIN_MILLIBELS,
-            )
-        } else {
-            0
-        }
-        kodiAudioProcessor.gainMillibels = targetGain
-        currentVolumeGain = kodiAudioProcessor.gainMillibels
     }
 
     private val mediaSessionCallback = object : MediaSession.Callback {
@@ -898,40 +875,6 @@ class PlayerService : MediaSessionService() {
                     val enabled = args.getBoolean(CustomCommands.IS_SCRUBBING_MODE_ENABLED_KEY)
                     mediaSession?.player?.setIsScrubbingModeEnabled(enabled = enabled)
                     return@future SessionResult(SessionResult.RESULT_SUCCESS)
-                }
-
-                CustomCommands.IS_LOUDNESS_GAIN_SUPPORTED -> {
-                    val isSupported = playerPreferences.enableVolumeBoost
-                    return@future SessionResult(
-                        SessionResult.RESULT_SUCCESS,
-                        Bundle().apply {
-                            putBoolean(
-                                CustomCommands.IS_LOUDNESS_GAIN_SUPPORTED_KEY,
-                                isSupported,
-                            )
-                        },
-                    )
-                }
-
-                CustomCommands.SET_LOUDNESS_GAIN -> {
-                    val gain = args.getInt(
-                        CustomCommands.LOUDNESS_GAIN_KEY,
-                        0,
-                    )
-                    setEnhancerTargetGain(gain = gain)
-                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
-                }
-
-                CustomCommands.GET_LOUDNESS_GAIN -> {
-                    return@future SessionResult(
-                        SessionResult.RESULT_SUCCESS,
-                        Bundle().apply {
-                            putInt(
-                                CustomCommands.LOUDNESS_GAIN_KEY,
-                                currentVolumeGain,
-                            )
-                        },
-                    )
                 }
 
                 CustomCommands.SET_HDR_ENABLED -> {
@@ -1254,6 +1197,7 @@ class PlayerService : MediaSessionService() {
         super.onCreate()
         kodiAudioProcessor.smartAudioEnabled = playerPreferences.enableSmartAudioProcessing
         kodiAudioProcessor.centerMixLevelDb = playerPreferences.centerMixLevelDb
+        kodiAudioProcessor.volumeAmplificationDb = playerPreferences.volumeAmplificationDb
         audioOutputRouteDetector = AudioOutputRouteDetector(
             context = applicationContext,
             onRouteChanged = { routeMode ->
@@ -1266,9 +1210,7 @@ class PlayerService : MediaSessionService() {
             preferencesRepository.playerPreferences.collect { prefs ->
                 kodiAudioProcessor.smartAudioEnabled = prefs.enableSmartAudioProcessing
                 kodiAudioProcessor.centerMixLevelDb = prefs.centerMixLevelDb
-                if (!prefs.enableVolumeBoost && currentVolumeGain != 0) {
-                    setEnhancerTargetGain(gain = 0)
-                }
+                kodiAudioProcessor.volumeAmplificationDb = prefs.volumeAmplificationDb
                 if (prefs.applyEmbeddedStyles != lastAppliedEmbeddedStyles) {
                     lastAppliedEmbeddedStyles = prefs.applyEmbeddedStyles
                     val activePlayer = mediaSession?.player

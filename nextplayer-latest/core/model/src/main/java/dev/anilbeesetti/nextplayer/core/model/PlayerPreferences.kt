@@ -51,7 +51,7 @@ data class PlayerPreferences(
     val pauseOnHeadsetDisconnect: Boolean = true,
     val requireAudioFocus: Boolean = true,
     val showSystemVolumePanel: Boolean = true,
-    val enableVolumeBoost: Boolean = false,
+    val volumeAmplificationDb: Float = DEFAULT_VOLUME_AMPLIFICATION_DB,
     val enableSmartAudioProcessing: Boolean = true,
     val centerMixLevelDb: Int = DEFAULT_CENTER_MIX_LEVEL_DB,
 
@@ -81,6 +81,9 @@ data class PlayerPreferences(
         const val DEFAULT_BRIGHTNESS_GESTURE_SENSITIVITY = 0.50f
         const val DEFAULT_SUBTITLE_TEXT_SIZE = 20
         const val DEFAULT_CONTROLLER_AUTO_HIDE_TIMEOUT = 4
+        const val DEFAULT_VOLUME_AMPLIFICATION_DB = 0.0f
+        const val MIN_VOLUME_AMPLIFICATION_DB = 0.0f
+        const val MAX_VOLUME_AMPLIFICATION_DB = 60.0f
         const val DEFAULT_CENTER_MIX_LEVEL_DB = 0
         const val MIN_CENTER_MIX_LEVEL_DB = -10
         const val MAX_CENTER_MIX_LEVEL_DB = 30

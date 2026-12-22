@@ -202,4 +202,155 @@ class KodiAudioProcessorTest {
             1e-3f,
         )
     }
+
+    @Test
+    fun volumeAmplificationDb_matchesKodiDrcFormulaAndClamping() {
+        val processor = KodiAudioProcessor()
+
+        processor.volumeAmplificationDb = 0.0f
+        assertEquals(
+            0,
+            processor.gainMillibels,
+        )
+        assertEquals(
+            1.0f,
+            processor.amplify,
+            1e-6f,
+        )
+
+        processor.volumeAmplificationDb = 20.0f
+        assertEquals(
+            2000,
+            processor.gainMillibels,
+        )
+        assertEquals(
+            10.0f,
+            processor.amplify,
+            1e-4f,
+        )
+
+        processor.volumeAmplificationDb = 60.0f
+        assertEquals(
+            6000,
+            processor.gainMillibels,
+        )
+        assertEquals(
+            1000.0f,
+            processor.amplify,
+            1e-2f,
+        )
+
+        processor.volumeAmplificationDb = 95.0f
+        assertEquals(
+            60.0f,
+            processor.volumeAmplificationDb,
+            1e-6f,
+        )
+        assertEquals(
+            6000,
+            processor.gainMillibels,
+        )
+        assertEquals(
+            1000.0f,
+            processor.amplify,
+            1e-2f,
+        )
+
+        processor.volumeAmplificationDb = -12.0f
+        assertEquals(
+            0.0f,
+            processor.volumeAmplificationDb,
+            1e-6f,
+        )
+        assertEquals(
+            0,
+            processor.gainMillibels,
+        )
+        assertEquals(
+            1.0f,
+            processor.amplify,
+            1e-6f,
+        )
+
+        processor.volumeAmplificationDb = Float.NaN
+        assertEquals(
+            0.0f,
+            processor.volumeAmplificationDb,
+            1e-6f,
+        )
+        assertEquals(
+            1.0f,
+            processor.amplify,
+            1e-6f,
+        )
+    }
+
+    @Test
+    fun kodiLimiter_runsIndependentlyOfSmartAudioWithExactHoldAndRelease() {
+        val sampleRate = 48000
+        val processor = KodiAudioProcessor().apply {
+            smartAudioEnabled = false
+            routeMode = AudioOutputRouteMode.STEREO_HEADPHONES
+            volumeAmplificationDb = 20.0f // 10x amplification
+            configure(
+                sampleRate = sampleRate,
+                inputChannelCount = 2,
+                inputEncoding = C.ENCODING_PCM_FLOAT,
+            )
+        }
+
+        // Frame 0: peak 0.5 * 10 = 5.0 -> attenuation drops to 0.2 (output hits Kodi 1.0 ceiling)
+        // Hold = 25 ms = 1200 frames, Release = 100 ms = 4800 frames.
+        val holdFrames = 1200
+        val releaseFrames = 4800
+        val totalFrames = 1 + holdFrames + releaseFrames + 10
+        val input = FloatArray(totalFrames * 2)
+        // Frame 0 loud impulse
+        input[0] = 0.5f
+        input[1] = -0.5f
+        // Subsequent frames quiet signal 0.05 (would be 0.5 at full 10x amplification)
+        for (frame in 1 until totalFrames) {
+            input[frame * 2] = 0.05f
+            input[frame * 2 + 1] = -0.05f
+        }
+
+        val output = processor.processFloatInterleaved(input)
+
+        // Frame 0 hits exact Kodi 1.0f ceiling without clipping
+        assertEquals(
+            1.0f,
+            output[0],
+            1e-5f,
+        )
+        assertEquals(
+            -1.0f,
+            output[1],
+            1e-5f,
+        )
+
+        // During the 25 ms hold window, attenuation remains held at 0.2 -> 0.05 * 10 * 0.2 = 0.1
+        assertEquals(
+            0.1f,
+            output[500 * 2],
+            1e-5f,
+        )
+        assertEquals(
+            0.1f,
+            output[holdFrames * 2],
+            1e-5f,
+        )
+
+        // After hold + full 100 ms release window, attenuation returns to 1.0 -> 0.05 * 10 = 0.5
+        val afterReleaseFrame = 1 + holdFrames + releaseFrames + 2
+        assertEquals(
+            0.5f,
+            output[afterReleaseFrame * 2],
+            1e-4f,
+        )
+        assertEquals(
+            -0.5f,
+            output[afterReleaseFrame * 2 + 1],
+            1e-4f,
+        )
+    }
 }

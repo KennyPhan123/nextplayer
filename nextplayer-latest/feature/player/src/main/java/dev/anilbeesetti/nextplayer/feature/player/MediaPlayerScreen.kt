@@ -78,9 +78,7 @@ internal fun MediaPlayerContent(
     // Layout previews have neither a PlayerActivity nor a live video/audio session.
     val volumeState = if (!isPreview) {
         rememberVolumeState(
-            player = player,
             showVolumePanelIfHeadsetIsOn = playerPreferences.showSystemVolumePanel,
-            enableVolumeBoost = playerPreferences.enableVolumeBoost,
         )
     } else {
         null

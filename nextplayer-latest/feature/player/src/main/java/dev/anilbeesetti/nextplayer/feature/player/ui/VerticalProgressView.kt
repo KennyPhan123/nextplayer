@@ -34,9 +34,8 @@ private const val NORMAL_MAX_PERCENTAGE = 100
  * Vertical progress indicator for volume/brightness.
  *
  * @param value Current value (0 to maxValue)
- * @param maxValue Maximum value (100 for normal, 200 for boosted volume)
+ * @param maxValue Maximum value (100)
  * @param icon Icon to display at the bottom
- * @param boostColor Optional color for the boost portion (above 100%)
  */
 @Composable
 internal fun VerticalProgressView(
@@ -46,17 +45,15 @@ internal fun VerticalProgressView(
     icon: Painter,
     @IntRange(
         from = 0,
-        to = 400,
+        to = 100,
     ) value: Int,
     maxValue: Int = NORMAL_MAX_PERCENTAGE,
-    boostColor: Color = Color(color = 0xFFFC6E6E),
 ) {
     val normalizedValue = value.coerceIn(
         minimumValue = 0,
         maximumValue = maxValue,
     )
     val fillFraction = normalizedValue.toFloat() / maxValue.toFloat()
-    val isBoostActive = maxValue > NORMAL_MAX_PERCENTAGE && value > NORMAL_MAX_PERCENTAGE
 
     val colors = MaterialTheme.colorScheme
     val backgroundColor = if (useMaterialYouControls) {
@@ -72,11 +69,7 @@ internal fun VerticalProgressView(
     }
     val trackWidth = if (useMaterialYouControls) width else 4.dp
     val trackShape = if (useMaterialYouControls) MaterialTheme.shapes.medium else CircleShape
-    val fillColor = when {
-        isBoostActive -> boostColor
-        useMaterialYouControls -> colors.primary
-        else -> Color.White
-    }
+    val fillColor = if (useMaterialYouControls) colors.primary else Color.White
 
     Column(
         modifier = modifier
@@ -136,19 +129,6 @@ private fun SimpleVerticalProgressPreview() {
         VerticalProgressView(
             useMaterialYouControls = false,
             value = 50,
-            icon = painterResource(R.drawable.ic_volume),
-        )
-    }
-}
-
-@Preview
-@Composable
-private fun VerticalProgressBoostPreview() {
-    NextPlayerTheme {
-        VerticalProgressView(
-            useMaterialYouControls = true,
-            value = 150,
-            maxValue = 200,
             icon = painterResource(R.drawable.ic_volume),
         )
     }
