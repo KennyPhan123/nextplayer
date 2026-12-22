@@ -3,83 +3,112 @@
 # Next Player (Enhanced Edition - KennyPhan123 Fork)
 
 [![GitHub release (latest SemVer)](https://img.shields.io/github/v/release/KennyPhan123/nextplayer.svg?logo=github&label=Latest%20Release&cacheSeconds=3600)](https://github.com/KennyPhan123/nextplayer/releases)
-[![Build Status](https://github.com/KennyPhan123/nextplayer/actions/workflows/android_build.yaml/badge.svg)](https://github.com/KennyPhan123/nextplayer/actions/workflows/android_build.yaml)
+[![Latest Build Status](https://github.com/KennyPhan123/nextplayer/actions/workflows/nextplayer_latest_build.yaml/badge.svg)](https://github.com/KennyPhan123/nextplayer/actions/workflows/nextplayer_latest_build.yaml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE)
 
-An advanced, feature-rich Android native video player written in Kotlin, based on [Next Player](https://github.com/anilbeesetti/nextplayer) by [Anil Beesetti](https://github.com/anilbeesetti).
+An advanced Android native video player written in Kotlin, based on [Next Player](https://github.com/anilbeesetti/nextplayer) by [Anil Beesetti](https://github.com/anilbeesetti).
 
-This fork integrates specialized cinematic features, Kodi-grade audio processing, playback bug fixes, and tailored optimizations for Remux/Blu-ray 4K HDR playback on modern Android smartphones and tablets.
-
----
-
-## Key Features and Enhancements in This Fork
-
-### 1. Kodi ActiveAE Audio Engine and Anti-Clipping Peak Limiter
-Ported directly from Kodi's (`xbmc/cores/AudioEngine`) audio architecture:
-- **32-bit Float Internal Audio Pipeline**: Retains full 32-bit floating-point headroom (`C.ENCODING_PCM_FLOAT`) throughout decoding, volume scaling, and downmixing. Prevents premature 16-bit truncation and distortion from high dynamic range audio codecs (TrueHD, DTS-HD MA, Dolby Atmos, E-AC3, FLAC).
-- **Kodi `CAELimiter` Integration**: Replaces buggy Android hardware effects (`LoudnessEnhancer`) with Kodi's genuine instantaneous peak limiter:
-  - **Instant Attack (0 ms)**: Catches full-scale transients in the exact sample frame before clipping can occur.
-  - **25 ms Hold Counter**: Eliminates flutter and pumping artifacts during intense action or explosion sequences.
-  - **100 ms Exponential Release**: Smoothly restores natural dynamic range following human psychoacoustic curves.
-  - **Zero-Clipping Volume Boost (up to 400% / +60 dB)**: Matches Kodi's maximum `+60.0 dB` (`1000x` linear gain) amplification limit, allowing quiet movies to be boosted without audio distortion or speaker rattle.
-- **Smart Stereo Downmixing (5.1 / 7.1 -> 2.0)**:
-  - **Unnormalized Downmix**: Preserves original theatrical volume levels instead of dividing all channels down (which makes dialogue in standard players inaudible).
-  - **Downmix: Center Mix Level (-10 dB to +30 dB)**: Adjustable slider in **Settings -> Audio -> Downmix: Center mix level** (default `0 dB`, identical to Kodi) to boost or attenuate center-channel dialogue on the fly.
-  - **Hardware Output Route Detection (Real-Time)**:
-    - *Built-in Phone Speakers*: Cuts LFE subwoofer frequencies (`0.0f`) to protect miniature speaker cones from rattle and save headroom for vocals.
-    - *Stereo Headphones/Earbuds*: Automatically injects 35% LFE (`0.35f`) for warm, punchy sub-bass without requiring manual EQ tweaking.
-    - *Spatial Audio / Multi-channel Sinks*: Retains full multi-channel streams for Android's native `Spatializer` and external HDMI/eARC systems.
-  - Easily toggle via **Settings -> Audio -> Smart audio & anti-clipping**.
+The active edition lives in `nextplayer-latest/` and is synced with upstream **Next Player v0.22.0** (`Media3 1.12.0-rc01`, `NextLib 0.20.0`, `compileSdk 37`), combining upstream enhancements with Kodi-matched audio processing, SubSource subtitle integration, lossless 4K/HDR screenshot capture, frame stepping, subtitle positioning controls, independent axis zoom, and streaming filename resolution.
 
 ---
 
-### 2. Dolby Vision Profile 7 (DV7) HDR10 Fallback
-- Safely strips unsupported `KEY_PROFILE` and `KEY_COLOR_TRANSFER_REQUEST` metadata when decoding Dolby Vision Profile 7 (common in 4K UHD Remux titles).
-- Enables seamless fallback to standard HDR10 on devices (such as Samsung Exynos and various MediaTek/Snapdragon chipsets) that would otherwise display a black screen with audio only.
-- Configurable in **Settings -> Player -> Dolby Vision Profile 7 Fallback**.
+## Key Features and Enhancements
+
+### 1. Kodi Audio Engine and Independent Volume Amplification
+Ported from Kodi's `ActiveAE` (`CAELimiter`, `AudioSinkAE`, `GUIDialogAudioSettings`) as a Media3 `BaseAudioProcessor`:
+- **Independent Volume Amplification (`0.0 dB` to `60.0 dB`, `1.0 dB` steps)**:
+  - Completely separated from Android system volume (replaces the old chained `100–400%` volume swipe boost).
+  - Swipe gestures and hardware volume keys strictly control `STREAM_MUSIC` (`0–100%`), preventing accidental max system volume when switching apps and allowing night-time / headphone dynamic range lifting at low device volume.
+  - Uses Kodi's exact DRC formula (`drc = round(dB * 100)`, `amplify = pow(10, drc / 2000.0)`, up to `1000x` linear gain) and runs independently of Smart Audio.
+  - Adjustable in-player inside the **Audio** sheet (with Reset) and in **Settings -> Audio**, synced two ways and validated in settings backups.
+- **Exact Kodi `CAELimiter` Port**:
+  - Ceiling set to `1.0f` matching `xbmc/cores/AudioEngine/Utils/AELimiter.cpp`.
+  - Instant `0 ms` attack, `25 ms` hold counter, and `100 ms` exponential release (`pow(min(sample, 10000.0f), 1 / (0.1 * sampleRate))`).
+  - Automatically resets limiter attenuation state when amplification is returned to `0.0 dB`.
+- **Downmix: Center Mix Level (`-10 dB` to `+30 dB`, default `0 dB`)**:
+  - Matches Kodi's center-channel adjustment formula to boost or attenuate dialogue relative to the mix.
+  - Adjustable in-player inside the **Audio** sheet (with Reset) and in **Settings -> Audio**, synced two ways.
+- **Smart Stereo Downmixing (5.1 / 7.1 -> 2.0) and Route Detection**:
+  - Preserves unnormalized theatrical dialogue levels during stereo downmixing.
+  - Real-time hardware route detection: cuts LFE (`0.0f`) on built-in phone speakers, adds `0.35f` LFE on stereo headphones/earbuds, and passes multichannel audio through to `Spatializer` / HDMI / eARC sinks.
+  - Toggleable via **Settings -> Audio -> Smart audio & anti-clipping**.
+- **PCM Byte-Order and Multichannel Fixes**:
+  - Supports 16-bit, 24-bit, 32-bit, and float little-endian PCM inputs cleanly across buffer byte orders and avoids 5.1 `AudioTrack` `channelMask` crashes.
 
 ---
 
-### 3. Independent X / Y Zoom, Uniform Zoom Toggle, and Axis Snapping
-- Stretch and adjust video aspect ratios horizontally (X) or vertically (Y) independently using two-finger pinch/drag gestures.
-- **Independent X/Y Zoom Toggle**: Switch anytime between custom independent horizontal/vertical stretching and standard uniform full-video zoom in **Settings -> Gestures -> Independent X/Y zoom**.
-- Built-in **intelligent axis snapping** prevents accidental cross-axis distortion while resizing.
-- Automatically persists custom zoom ratios per video in the local database.
+### 2. Upstream v0.22.0 Base and Dolby Vision Handling
+- Synced `nextplayer-latest/` onto upstream **v0.22.0** (`9b668ab2`) with **Media3 `1.12.0-rc01`**, **NextLib `0.20.0`**, and `versionCode = 79`.
+- Includes upstream **HW+ decoder mode**, **FFmpeg ASS/PGS subtitle rendering**, **draggable vertical subtitle repositioning**, **HDR badge and live tone-mapping toggle**, **live playback stats**, **adaptive More menu**, **settings export/import backup**, and PiP/WebDAV fixes.
+- Uses **Media3 `1.12.0` native automatic Dolby Vision Profile 7 fallback** (replacing the earlier manual DV7 toggle in `nextplayer-latest/`).
+- Room `MediaDatabase` updated to `v16` with idempotent migrations from fork `v15` and upstream `v13`/`v14`.
+- The older root project also remains in the repo with its original manual DV7 fallback toggle.
 
 ---
 
-### 4. Subtitle Enhancements and PGS Fixes
-- **PGS Subtitle Aspect Ratio Protection**: Prevents bitmap subtitles (PGS / DVB from Blu-ray Remuxes) from stretching horizontally when custom video scaling is applied.
-- **Pin Subtitles to Video Surface (`subtitlePinToVideo`)**: Option to lock subtitles directly to the video frame so they smoothly follow zoom and pan gestures rather than staying fixed to screen borders.
-- Configurable in **Settings -> Subtitles -> Pin subtitles to video**.
+### 3. SubSource API v1 Online Subtitle Search, Download, and Preview
+- Native REST API v1 client using `X-API-Key` authentication, `q`/IMDb search, movie/season ranking, subtitle listing/sorting, zip extraction with path-traversal and size guards, RAR rejection, HTML entity decoding, and a bounded local cache.
+- Smart filename parser extracting titles, years, TV `SxxExx` tags, IMDb IDs, and release token matching badges.
+- **In-player Search SubSource Sheet**: Search directly while watching, configure the API key inline, filter results, inspect release match badges, and pick files from multi-file season packs.
+- **Inline Timestamped Preview**: Optional eye-icon toggle on subtitle rows to preview opening cues with timestamps before downloading, including previews served as UTF-16LE-as-UTF-8 containing NUL bytes (`\u0000`).
+- **Settings -> Subtitles -> Online subtitles (SubSource)**: Masked API key dialog with clipboard paste and default language picker (`subSourceApiKey` is stored locally only and excluded from backup exports/imports).
+- Case-insensitive MIME extension matching for downloaded subtitles.
 
 ---
 
-### 5. Picture-in-Picture (PiP) Fixes and Playback Controls
-- **Double-Tap to Lock Controls**: Added **Lock controls** option to **Settings -> Gestures -> Double tap gesture**. Double-tapping anywhere during playback immediately locks the player UI; unlocking still requires pressing the dedicated unlock button to prevent accidental touches.
-- Fixed an upstream issue preventing manual entry into Picture-in-Picture mode when playback is paused.
-- Enhanced gesture responsiveness and auto-hiding controls.
+### 4. Original-Quality 4K / HDR Screenshots and Frame Navigation
+- **Lossless Full-Resolution SDR PNG Capture**: Saves uncompressed-quality 8-bit RGB PNG frames at native resolution (including 4K HDR and Dolby Vision Profile 8 sources) with configurable **PNG compression (`0–9`, default `4`)**.
+- **Row-by-Row HDR Tone-Mapping Pipeline**:
+  - Streams 4K HDR tone-mapping row-by-row to eliminate OOM crashes on large Blu-ray Remux files.
+  - PQ passthrough shader, dynamic peak detection, `maxRGB` BT.2390 with PQ-Mobius shoulder and high-FALL adaptation, C1-smooth gamut compression, tuned highlight desaturation for bright speculars/lasers, and Bayer 8x8 dithering to reduce banding.
+- **Background Capture Queue**: Rapid consecutive captures queue in the background without blocking or pausing playback, backed by Bitmap caching and WebDAV `fileSize` caching.
+- **Quiet Notifications**: Toast notifications are suppressed on successful captures so they never obscure subtitles; toasts are shown only when a capture fails.
+- **Frame Navigation Overlay**: Step frame-by-frame with a warm `FrameExtractor` and adjust PNG compression directly from the sheet.
 
 ---
 
-### 6. Dual-Edition Architecture and Modern Material 3 UI
-This repository maintains both the stable baseline and modern upstream updates:
-- **`nextplayer-latest/`**: Upstream NextPlayer with Material 3 expressive UI, updated nextlib decoder engine, and all custom features ported over.
-- **Automated CI/CD Workflows**: GitHub Actions builds signed APKs (`universal`, `arm64-v8a`) on demand via `workflow_dispatch` and on commit pushes.
+### 5. Subtitle Positioning, Pinning, and Embedded Style Controls
+- **Pin Subtitle to Video Toggle**: Available directly inside the in-player **Subtitle** sheet and synced with **Settings -> Subtitles**.
+- **Unpinned PGS/ASS Aspect Framing**: Keeps unpinned bitmap subtitles inside a `ContentScale.Fit` source-aspect frame so Crop, Stretch, and pinch-zoom never crop or distort them.
+- **Vertical Position Slider with Reset (`subtitleBitmapOffsetY`)**: Adjust PGS/ASS bitmap subtitle height (for example, shifting subtitles out of 16:9 letterbox black bars) and sync with `subtitleOffsetY` for draggable text subtitles.
+- **Embedded Styles Auto-Reload**: Toggling `applyEmbeddedStyles` reloads the current media item automatically so ASS subtitles switch cleanly between FFmpeg styled bitmaps and Media3 text.
+
+---
+
+### 6. Zoom, Pan, Double-Tap Lock, and Quick In-Player Sheets
+- **Independent X / Y Zoom and Uniform Zoom Toggle**: Stretch horizontally/vertically independently with axis snapping and per-video DB persistence, or switch back to standard uniform zoom anytime.
+- **In-Player Video Zoom Sheet**: Toggle **Independent X/Y zoom** and **Pan gesture** directly from the player zoom overlay, synced two ways with Settings.
+- **One-Way Double-Tap to Lock**: Added **Lock controls** to **Settings -> Gestures -> Double tap gesture**. Double-tapping locks the player immediately; unlocking always requires pressing the dedicated unlock button.
+- Fixed entering Picture-in-Picture (PiP) manually while paused.
+
+---
+
+### 7. Network Streaming Filename Resolution and Paste
+- Extracts readable movie/episode filenames from stream URL query parameters (such as `filename=...`), HTTP redirect targets, and `Content-Disposition` headers (including signed CDN and Pixeldrain-style links), and persists resolved titles in watch history.
+- Added WebDAV `fileSize` caching and `Content-Length` fallback.
+- Added a **Paste** button beside **Open network stream** to paste and play stream URLs in one tap.
+
+---
+
+### 8. Automated CI/CD and GitHub Releases
+- **`nextplayer_latest_build.yaml`**: Builds debug APKs (`universal`, `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and runs `testDebugUnitTest` + `ktlintCheck` on pushes and PRs touching `nextplayer-latest/**`.
+- **`nextplayer_latest_release.yaml`**: Builds and verifies signed release APKs (`dev.anilbeesetti.nextplayer.latest.release`) and automatically publishes a GitHub Release with both APKs attached whenever a `v*-latest` tag is pushed.
 
 ---
 
 ## Downloads
 
-Grab the latest prebuilt APKs from the [Releases](https://github.com/KennyPhan123/nextplayer/releases) section or from the **Artifacts** tab on [GitHub Actions](https://github.com/KennyPhan123/nextplayer/actions):
-- **`nextplayer-arm64-v8a-release.apk`**: Optimized for modern Android smartphones (64-bit ARM).
-- **`nextplayer-universal-release.apk`**: Compatible with all supported CPU architectures (arm64-v8a, armeabi-v7a, x86, x86_64).
+Prebuilt APKs for `nextplayer-latest` are published in [Releases](https://github.com/KennyPhan123/nextplayer/releases) (and debug/release artifacts in [GitHub Actions](https://github.com/KennyPhan123/nextplayer/actions)):
+- **`NextPlayer-latest-arm64-v8a.apk`**: Optimized for modern 64-bit ARM Android phones and tablets.
+- **`NextPlayer-latest-universal.apk`**: Compatible with all supported architectures (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
+
+Release builds use package ID `dev.anilbeesetti.nextplayer.latest.release` and are signed with the publicly available repository debug keystore so they install separately from upstream Next Player and debug builds.
 
 ---
 
 ## Supported Formats
 
-- **Video**: H.264 AVC, H.265 HEVC (10-bit, HDR10, DV7 fallback), VP8, VP9, AV1, MPEG-4, H.263
+- **Video**: H.264 AVC, H.265 HEVC (10-bit, HDR10, HDR10+, Dolby Vision fallback), VP8, VP9, AV1, MPEG-4, H.263
 - **Audio**: TrueHD, Dolby Atmos, DTS-HD MA, DTS, AC-3, E-AC-3, FLAC, ALAC, Opus, Vorbis, AAC, PCM/WAVE
 - **Subtitles**: PGS (Blu-ray bitmap), ASS/SSA (with embedded styling), SRT, VTT, DVB, TTML
 
@@ -89,24 +118,28 @@ Grab the latest prebuilt APKs from the [Releases](https://github.com/KennyPhan12
 
 ### Prerequisites
 - JDK 17 (Temurin recommended)
-- Android SDK (API 35, Build Tools 35.0.0+)
+- Android SDK (API 37 for `nextplayer-latest/`, API 35 for the root project)
 
 ### Build commands
 ```bash
-# Build the root project
-./gradlew assembleRelease-with-debug-signing
-
-# Build the modern latest edition
+# Build the active latest edition
 cd nextplayer-latest
 ./gradlew assembleRelease-with-debug-signing
+
+# Build the legacy root project
+./gradlew assembleRelease-with-debug-signing
 ```
+
+### Publishing a release
+Push a tag matching `v<version>-latest` (for example `v0.22.0-latest`) to trigger `nextplayer_latest_release.yaml` and publish a GitHub Release automatically.
 
 ---
 
 ## Credits and Acknowledgements
 
 - Original [Next Player](https://github.com/anilbeesetti/nextplayer) by [Anil Beesetti](https://github.com/anilbeesetti).
-- [Team Kodi](https://kodi.tv/) for the battle-tested `ActiveAE` and `CAELimiter` DSP design.
+- [Team Kodi](https://kodi.tv/) for the `ActiveAE` and `CAELimiter` audio DSP design.
+- [SubSource](https://subsource.net/) for the subtitle REST API v1.
 - [ExoPlayer / AndroidX Media3](https://github.com/androidx/media) and [nextlib](https://github.com/anilbeesetti/nextlib).
 
 ---
