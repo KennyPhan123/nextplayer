@@ -50,7 +50,9 @@ internal class ApiMediaSourceFactory(
         }
         val factory = DefaultMediaSourceFactory(
             context,
-            FfmpegSubtitleExtractorsFactory(),
+            ChainedSeekHeadExtractorsFactory(
+                delegate = FfmpegSubtitleExtractorsFactory(),
+            ),
         ).setDataSourceFactory(sources)
         val subtitleFactory = if (useEmbeddedStyles) {
             factory.withFfmpegSubtitles(sources)

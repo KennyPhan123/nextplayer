@@ -20,6 +20,7 @@ import androidx.media3.inspector.frame.FrameExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import dev.anilbeesetti.nextplayer.core.common.Logger
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
+import dev.anilbeesetti.nextplayer.feature.player.service.ChainedSeekHeadExtractorsFactory
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -402,11 +403,15 @@ class VideoFrameCapturer(
         val mediaSourceFactory = if (attempt.rewriteDolbyVisionToBaseLayer) {
             DefaultMediaSourceFactory(
                 context,
-                DolbyVisionBaseLayerExtractorsFactory(),
+                DolbyVisionBaseLayerExtractorsFactory(
+                    delegate = ChainedSeekHeadExtractorsFactory(),
+                ),
             ).setDataSourceFactory(dataSourceFactory)
         } else {
-            DefaultMediaSourceFactory(context)
-                .setDataSourceFactory(dataSourceFactory)
+            DefaultMediaSourceFactory(
+                context,
+                ChainedSeekHeadExtractorsFactory(),
+            ).setDataSourceFactory(dataSourceFactory)
         }
         val codecSelector = if (attempt.preferSoftwareDecoder) {
             MediaCodecSelector.PREFER_SOFTWARE
