@@ -519,7 +519,7 @@ private class ChainedSeekHeadExtractor(
         seekPosition: PositionHolder,
     ): Int {
         val fileLength = input.length
-        if (input.position != 0L || fileLength == C.LENGTH_UNSET || fileLength < 16L) {
+        if (input.position != 0L || fileLength == C.LENGTH_UNSET.toLong() || fileLength < 16L) {
             state = STATE_PASSTHROUGH
             return delegate.read(
                 input,
@@ -636,7 +636,10 @@ private class ChainedSeekHeadExtractor(
         val expectedPos = segmentDataStart + currentTargetSegRel
         val fileLength = input.length
         val target = patchTarget
-        if (target == null || input.position != expectedPos || fileLength == C.LENGTH_UNSET) {
+        if (target == null ||
+            input.position != expectedPos ||
+            fileLength == C.LENGTH_UNSET.toLong()
+        ) {
             return abortToOrigin(seekPosition = seekPosition)
         }
 
