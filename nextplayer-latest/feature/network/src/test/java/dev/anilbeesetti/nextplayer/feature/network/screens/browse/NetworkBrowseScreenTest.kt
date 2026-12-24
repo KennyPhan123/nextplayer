@@ -6,6 +6,8 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
 import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
 import dev.anilbeesetti.nextplayer.core.model.NetworkFile
+import dev.anilbeesetti.nextplayer.core.model.NetworkLogoStyle
 import dev.anilbeesetti.nextplayer.core.model.Sort
 import dev.anilbeesetti.nextplayer.core.ui.theme.NextPlayerTheme
 import org.junit.Assert.assertEquals
@@ -233,6 +236,72 @@ class NetworkBrowseScreenTest {
         composeRule.onNodeWithText(text = "Videos (0)").assertDoesNotExist()
     }
 
+    @Test
+    @Config(qualifiers = "w420dp-h900dp")
+    fun `cinema mode shows individual episode cards, modal play action, and style controls`() {
+        val ep1 = NetworkFile(
+            name = "Stranger.Things.S01E01.Chapter.One.2160p.DV.REMUX-FraMeSToR.mkv",
+            path = "ep1.mkv",
+            isDirectory = false,
+            size = 20_000_000_000L,
+        )
+        val ep2 = NetworkFile(
+            name = "Stranger.Things.S01E02.Chapter.Two.2160p.DV.REMUX-FraMeSToR.mkv",
+            path = "ep2.mkv",
+            isDirectory = false,
+            size = 21_000_000_000L,
+        )
+        val actions = showCinemaScreen(
+            files = listOf(
+                folder,
+                ep1,
+                ep2,
+            ),
+        )
+
+        composeRule.onNodeWithText(text = "Folder").assertIsDisplayed().performClick()
+        assertEquals(
+            NetworkBrowseAction.OpenFolder(file = folder),
+            actions.last(),
+        )
+
+        composeRule.onNodeWithText(text = "Silver").performClick()
+        assertEquals(
+            NetworkBrowseAction.UpdateLogoStyle(NetworkLogoStyle.MONO),
+            actions.last(),
+        )
+
+        composeRule.onNodeWithText(text = "Size").performClick()
+        assertEquals(
+            NetworkBrowseAction.ToggleSort(Sort.By.SIZE),
+            actions.last(),
+        )
+
+        composeRule.onNodeWithText(text = "S01E01").assertIsDisplayed()
+        composeRule.onNodeWithText(text = "S01E02").assertIsDisplayed().performClick()
+
+        composeRule.onNodeWithText(text = ep2.name).performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithText(text = "Play").onLast().performScrollTo().performClick()
+        assertEquals(
+            NetworkBrowseAction.PlayVideo(file = ep2),
+            actions.last(),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w420dp-h900dp")
+    fun `cinema mode top bar switches back to classic folder view`() {
+        val actions = showCinemaScreen(files = listOf(video))
+
+        composeRule.onNodeWithContentDescription(
+            label = "Switch to classic folder view",
+        ).performClick()
+        assertEquals(
+            listOf(NetworkBrowseAction.ToggleCinemaUi),
+            actions,
+        )
+    }
+
     private fun showScreen(
         layout: MediaLayoutMode = MediaLayoutMode.LIST,
         files: List<NetworkFile> = listOf(
@@ -248,7 +317,35 @@ class NetworkBrowseScreenTest {
                         title = "WebDAV",
                         files = files,
                         isLoading = false,
-                        preferences = ApplicationPreferences(networkMediaLayoutMode = layout),
+                        preferences = ApplicationPreferences(
+                            networkMediaLayoutMode = layout,
+                            networkCinemaUiEnabled = false,
+                        ),
+                    ),
+                    onAction = actions::add,
+                )
+            }
+        }
+        return actions
+    }
+
+    private fun showCinemaScreen(
+        files: List<NetworkFile>,
+        tmdbApiKey: String = "configured_key",
+    ): MutableList<NetworkBrowseAction> {
+        val actions = mutableListOf<NetworkBrowseAction>()
+        composeRule.setContent {
+            NextPlayerTheme {
+                NetworkBrowseScreenContent(
+                    state = NetworkBrowseUiState(
+                        title = "WebDAV",
+                        files = files,
+                        isLoading = false,
+                        preferences = ApplicationPreferences(
+                            networkCinemaUiEnabled = true,
+                            networkCinemaLayoutMode = MediaLayoutMode.GRID,
+                            tmdbApiKey = tmdbApiKey,
+                        ),
                     ),
                     onAction = actions::add,
                 )

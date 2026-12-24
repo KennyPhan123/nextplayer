@@ -7,10 +7,16 @@ import dev.anilbeesetti.nextplayer.core.data.repository.fake.FakePreferencesRepo
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkClient
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkClientFactory
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkUri
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.CinemaMediaMetadata
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.CinemaMediaParser
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.TmdbArtwork
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.TmdbArtworkProvider
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.TmdbLookupResult
 import dev.anilbeesetti.nextplayer.core.media.network.sftp.HostKeyMismatch
 import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
 import dev.anilbeesetti.nextplayer.core.model.NetworkConnection
 import dev.anilbeesetti.nextplayer.core.model.NetworkFile
+import dev.anilbeesetti.nextplayer.core.model.NetworkLogoStyle
 import dev.anilbeesetti.nextplayer.core.model.NetworkProtocol
 import dev.anilbeesetti.nextplayer.core.model.Sort
 import dev.anilbeesetti.nextplayer.core.model.Video
@@ -440,6 +446,158 @@ class NetworkBrowseViewModelTest {
             )
         }
 
+    @Test
+    fun `cinema mode parses videos and deduplicates TMDB lookups across episodes`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val preferences = FakePreferencesRepository()
+            preferences.updateApplicationPreferences {
+                it.copy(
+                    networkCinemaUiEnabled = true,
+                    tmdbApiKey = "test_key",
+                )
+            }
+            val ep1 = NetworkFile(
+                name = "Stranger.Things.S01E01.Chapter.One.2160p.DV.REMUX-FraMeSToR.mkv",
+                path = "Stranger.Things.S01E01.mkv",
+                isDirectory = false,
+                size = 20_000_000_000L,
+            )
+            val ep2 = NetworkFile(
+                name = "Stranger.Things.S01E02.Chapter.Two.2160p.DV.REMUX-FraMeSToR.mkv",
+                path = "Stranger.Things.S01E02.mkv",
+                isDirectory = false,
+                size = 21_000_000_000L,
+            )
+            val posterKey = CinemaMediaParser.parse(ep1.name).posterKey
+            val expectedArtwork = TmdbArtwork(
+                tmdbId = 66732,
+                title = "Stranger Things",
+                year = 2016,
+                posterUrl = "https://img.example/st.jpg",
+                backdropUrl = "https://img.example/st_bg.jpg",
+            )
+            val fakeTmdb = FakeTmdbArtworkProvider(
+                onResolve = { _, _ -> TmdbLookupResult.Found(expectedArtwork) },
+            )
+
+            val vm = viewModel(
+                files = listOf(
+                    ep1,
+                    ep2,
+                ),
+                preferencesRepository = preferences,
+                tmdbArtworkProvider = fakeTmdb,
+            )
+            advanceUntilIdle()
+
+            assertEquals(
+                2,
+                vm.state.value.parsedMetadata.size,
+            )
+            assertEquals(
+                "S01E01",
+                vm.state.value.parsedMetadata[ep1.path]?.episodeCode,
+            )
+            assertEquals(
+                "S01E02",
+                vm.state.value.parsedMetadata[ep2.path]?.episodeCode,
+            )
+            assertEquals(
+                expectedArtwork,
+                vm.state.value.artworkByPosterKey[posterKey],
+            )
+            assertEquals(
+                1,
+                fakeTmdb.resolveCalls,
+            )
+        }
+
+    @Test
+    fun `cinema actions update search, logo style, sort flip, layout, and recover from 401`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val preferences = FakePreferencesRepository()
+            preferences.updateApplicationPreferences {
+                it.copy(
+                    networkCinemaUiEnabled = true,
+                    tmdbApiKey = "bad_key",
+                )
+            }
+            val movie = NetworkFile(
+                name = "Gemini.Man.2019.2160p.TrueHD.Atmos.7.1.DV.REMUX-FraMeSToR.mkv",
+                path = "gemini.mkv",
+                isDirectory = false,
+                size = 70_000_000_000L,
+            )
+            val fakeTmdb = FakeTmdbArtworkProvider(
+                onResolve = { _, key ->
+                    if (key == "bad_key") {
+                        TmdbLookupResult.Unauthorized
+                    } else {
+                        TmdbLookupResult.Found(
+                            TmdbArtwork(
+                                title = "Gemini Man",
+                                year = 2019,
+                                posterUrl = "https://img.example/gm.jpg",
+                            ),
+                        )
+                    }
+                },
+            )
+
+            val vm = viewModel(
+                files = listOf(movie),
+                preferencesRepository = preferences,
+                tmdbArtworkProvider = fakeTmdb,
+            )
+            advanceUntilIdle()
+
+            assertTrue(vm.state.value.tmdbAuthError)
+
+            vm.onAction(NetworkBrowseAction.UpdateSearchQuery("atmos"))
+            assertEquals(
+                "atmos",
+                vm.state.value.searchQuery,
+            )
+
+            vm.onAction(NetworkBrowseAction.UpdateLogoStyle(NetworkLogoStyle.PILLS))
+            vm.onAction(NetworkBrowseAction.ToggleSort(Sort.By.SIZE))
+            vm.onAction(NetworkBrowseAction.UpdateLayoutMode(MediaLayoutMode.LIST))
+            vm.onAction(NetworkBrowseAction.UpdateTmdbApiKey("good_key"))
+            advanceUntilIdle()
+
+            assertFalse(vm.state.value.tmdbAuthError)
+            assertEquals(
+                NetworkLogoStyle.PILLS,
+                vm.state.value.preferences.networkLogoStyle,
+            )
+            assertEquals(
+                Sort.By.SIZE,
+                vm.state.value.preferences.networkSortBy,
+            )
+            assertEquals(
+                Sort.Order.DESCENDING,
+                vm.state.value.preferences.networkSortOrder,
+            )
+            assertEquals(
+                MediaLayoutMode.LIST,
+                vm.state.value.preferences.networkCinemaLayoutMode,
+            )
+            assertEquals(
+                "Gemini Man",
+                vm.state.value.artworkByPosterKey.values.single().title,
+            )
+
+            vm.onAction(NetworkBrowseAction.ToggleSort(Sort.By.SIZE))
+            vm.onAction(NetworkBrowseAction.ToggleCinemaUi)
+            advanceUntilIdle()
+
+            assertEquals(
+                Sort.Order.ASCENDING,
+                vm.state.value.preferences.networkSortOrder,
+            )
+            assertFalse(vm.state.value.preferences.networkCinemaUiEnabled)
+        }
+
     private fun viewModel(
         connectResult: Result<Unit> = Result.success(value = Unit),
         conn: NetworkConnection = connection(),
@@ -447,6 +605,7 @@ class NetworkBrowseViewModelTest {
         files: List<NetworkFile> = emptyList(),
         mediaRepository: FakeMediaRepository = FakeMediaRepository(),
         preferencesRepository: FakePreferencesRepository = FakePreferencesRepository(),
+        tmdbArtworkProvider: TmdbArtworkProvider = FakeTmdbArtworkProvider(),
         onPlayVideos: (List<Uri>, Uri) -> Unit = { _, _ -> },
         connectionDelayMillis: Long = 0,
         onListFiles: () -> Unit = {},
@@ -474,6 +633,7 @@ class NetworkBrowseViewModelTest {
             clientFactory = factory,
             mediaRepository = mediaRepository,
             preferencesRepository = preferencesRepository,
+            tmdbArtworkProvider = tmdbArtworkProvider,
         )
     }
 
@@ -526,4 +686,28 @@ private class FakeNetworkClient(
 
     override suspend fun openStream(path: String, offset: Long): InputStream =
         error(message = "Not used")
+}
+
+private class FakeTmdbArtworkProvider(
+    private val initialCache: Map<String, TmdbArtwork> = emptyMap(),
+    private val onResolve: (CinemaMediaMetadata, String) -> TmdbLookupResult = { _, _ ->
+        TmdbLookupResult.NotFound
+    },
+) : TmdbArtworkProvider {
+    var resolveCalls: Int = 0
+        private set
+
+    override suspend fun loadDiskCache(): Map<String, TmdbArtwork> = initialCache
+
+    override fun getCached(posterKey: String): TmdbArtwork? = initialCache[posterKey]
+
+    override suspend fun resolve(metadata: CinemaMediaMetadata, apiKey: String): TmdbLookupResult {
+        resolveCalls++
+        return onResolve(
+            metadata,
+            apiKey,
+        )
+    }
+
+    override fun clearNegativeCache() = Unit
 }

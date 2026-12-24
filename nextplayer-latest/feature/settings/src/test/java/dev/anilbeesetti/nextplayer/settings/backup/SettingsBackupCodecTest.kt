@@ -1,7 +1,9 @@
 package dev.anilbeesetti.nextplayer.settings.backup
 
 import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
+import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
 import dev.anilbeesetti.nextplayer.core.model.NetworkConnection
+import dev.anilbeesetti.nextplayer.core.model.NetworkLogoStyle
 import dev.anilbeesetti.nextplayer.core.model.NetworkProtocol
 import dev.anilbeesetti.nextplayer.core.model.PlayerPreferences
 import kotlinx.serialization.json.Json
@@ -29,10 +31,16 @@ class SettingsBackupCodecTest {
 
     @Test
     fun exportIncludesDefaultsAndOmitsDeprecatedAndSensitiveFields() {
+        val sensitiveApp = application.copy(
+            tmdbApiKey = "tmdb_secret_do_not_export",
+            networkCinemaUiEnabled = true,
+            networkCinemaLayoutMode = MediaLayoutMode.LIST,
+            networkLogoStyle = NetworkLogoStyle.PILLS,
+        )
         val sensitivePlayer = player.copy(subSourceApiKey = "sk_test_do_not_export")
         val root = Json.parseToJsonElement(
             codec.encode(
-                application,
+                sensitiveApp,
                 sensitivePlayer,
             ),
         ).jsonObject
@@ -41,6 +49,10 @@ class SettingsBackupCodecTest {
             root.getValue(
                 "applicationPreferences",
             ).jsonObject.getValue("useHighContrastDarkTheme").jsonPrimitive.boolean,
+        )
+        assertFalse(root.getValue("applicationPreferences").jsonObject.containsKey("tmdbApiKey"))
+        assertTrue(
+            root.getValue("applicationPreferences").jsonObject.containsKey("networkLogoStyle"),
         )
         assertFalse(
             root.getValue(
@@ -76,11 +88,11 @@ class SettingsBackupCodecTest {
     @Test
     fun missingUnknownAndDeprecatedFieldsPreserveCurrentSettings() {
         val restored = decode(
-            """{"version":999,"playerPreferences":{"autoplay":true,"futureSetting":42,"useSwipeControls":false,"subSourceApiKey":"sk_import_ignored"}}""",
+            """{"version":999,"applicationPreferences":{"tmdbApiKey":"tmdb_import_ignored","networkLogoStyle":"MONO"},"playerPreferences":{"autoplay":true,"futureSetting":42,"useSwipeControls":false,"subSourceApiKey":"sk_import_ignored"}}""",
         )
 
         assertEquals(
-            application,
+            application.copy(networkLogoStyle = NetworkLogoStyle.MONO),
             restored.applicationPreferences,
         )
         assertEquals(

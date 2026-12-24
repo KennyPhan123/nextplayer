@@ -20,6 +20,10 @@ data class ApplicationPreferences(
     val networkSortBy: Sort.By = Sort.By.TITLE,
     val networkSortOrder: Sort.Order = Sort.Order.ASCENDING,
     val networkMediaLayoutMode: MediaLayoutMode = MediaLayoutMode.LIST,
+    val networkCinemaLayoutMode: MediaLayoutMode = MediaLayoutMode.GRID,
+    val networkCinemaUiEnabled: Boolean = true,
+    val networkLogoStyle: NetworkLogoStyle = NetworkLogoStyle.BRAND,
+    val tmdbApiKey: String = "",
 
     // Fields
     val showDurationField: Boolean = true,

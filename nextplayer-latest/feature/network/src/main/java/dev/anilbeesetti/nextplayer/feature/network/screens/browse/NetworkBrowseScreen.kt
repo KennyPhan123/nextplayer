@@ -82,13 +82,63 @@ fun NetworkBrowseScreen(viewModel: NetworkBrowseViewModel) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NetworkBrowseScreenContent(
     state: NetworkBrowseUiState,
     onAction: (NetworkBrowseAction) -> Unit,
 ) {
     var showQuickSettings by rememberSaveable { mutableStateOf(value = false) }
+    val isCinemaUi = state.preferences.networkCinemaUiEnabled
+
+    if (isCinemaUi) {
+        CinemaNetworkBrowseContent(
+            state = state,
+            onAction = onAction,
+            onShowQuickSettings = { showQuickSettings = true },
+        )
+    } else {
+        ClassicNetworkBrowseContent(
+            state = state,
+            onAction = onAction,
+            onShowQuickSettings = { showQuickSettings = true },
+        )
+    }
+    if (showQuickSettings) {
+        MediaQuickSettingsDialog(
+            layoutMode = if (isCinemaUi) {
+                state.preferences.networkCinemaLayoutMode
+            } else {
+                state.preferences.networkMediaLayoutMode
+            },
+            sort = Sort(
+                state.preferences.networkSortBy,
+                state.preferences.networkSortOrder,
+            ),
+            sortOptions = listOf(
+                Sort.By.TITLE,
+                Sort.By.DATE,
+                Sort.By.SIZE,
+            ),
+            onDismiss = { showQuickSettings = false },
+            onConfirm = { layout, sort ->
+                onAction(
+                    NetworkBrowseAction.UpdateQuickSettings(
+                        layoutMode = layout,
+                        sort = sort,
+                    ),
+                )
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ClassicNetworkBrowseContent(
+    state: NetworkBrowseUiState,
+    onAction: (NetworkBrowseAction) -> Unit,
+    onShowQuickSettings: () -> Unit,
+) {
     val isGrid = state.preferences.networkMediaLayoutMode == MediaLayoutMode.GRID
     val context = LocalContext.current
     val isTv = remember { context.isTelevision }
@@ -112,7 +162,19 @@ internal fun NetworkBrowseScreenContent(
                 },
                 actions = {
                     FilledTonalIconButton(
-                        onClick = { showQuickSettings = true },
+                        onClick = { onAction(NetworkBrowseAction.ToggleCinemaUi) },
+                        modifier = Modifier.tvFocusRing(),
+                    ) {
+                        Icon(
+                            NextIcons.AutoAwesome,
+                            contentDescription = stringResource(
+                                R.string.network_switch_to_cinema,
+                            ),
+                        )
+                    }
+
+                    FilledTonalIconButton(
+                        onClick = onShowQuickSettings,
                         modifier = Modifier.tvFocusRing(),
                     ) {
                         Icon(
@@ -333,29 +395,6 @@ internal fun NetworkBrowseScreenContent(
                 }
             }
         }
-    }
-    if (showQuickSettings) {
-        MediaQuickSettingsDialog(
-            layoutMode = state.preferences.networkMediaLayoutMode,
-            sort = Sort(
-                state.preferences.networkSortBy,
-                state.preferences.networkSortOrder,
-            ),
-            sortOptions = listOf(
-                Sort.By.TITLE,
-                Sort.By.DATE,
-                Sort.By.SIZE,
-            ),
-            onDismiss = { showQuickSettings = false },
-            onConfirm = { layout, sort ->
-                onAction(
-                    NetworkBrowseAction.UpdateQuickSettings(
-                        layoutMode = layout,
-                        sort = sort,
-                    ),
-                )
-            },
-        )
     }
 }
 

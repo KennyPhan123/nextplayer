@@ -6,6 +6,8 @@ import coil3.ImageLoader
 import dev.anilbeesetti.nextplayer.core.common.Logger
 import dev.anilbeesetti.nextplayer.core.data.repository.PreferencesRepository
 import dev.anilbeesetti.nextplayer.core.media.extensions.clearAllCache
+import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
+import dev.anilbeesetti.nextplayer.core.model.NetworkLogoStyle
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.base.MviViewModel
 import dev.anilbeesetti.nextplayer.settings.backup.SettingsBackupService
@@ -32,6 +34,14 @@ class GeneralPreferencesViewModel(
     override val state: StateFlow<GeneralPreferencesUiState> = stateInternal.asStateFlow()
     private var pendingImport: String? = null
 
+    init {
+        viewModelScope.launch {
+            preferencesRepository.applicationPreferences.collect { preferences ->
+                stateInternal.update { it.copy(preferences = preferences) }
+            }
+        }
+    }
+
     override fun onAction(action: GeneralPreferencesUiEvent) {
         when (action) {
             is GeneralPreferencesUiEvent.NavigateUp -> output.navigateUp()
@@ -41,6 +51,14 @@ class GeneralPreferencesViewModel(
             is GeneralPreferencesUiEvent.ClearThumbnailCache -> clearThumbnailCache()
 
             is GeneralPreferencesUiEvent.ResetSettings -> resetSettings()
+
+            is GeneralPreferencesUiEvent.ToggleNetworkCinemaUi -> toggleNetworkCinemaUi()
+
+            is GeneralPreferencesUiEvent.UpdateNetworkLogoStyle -> updateNetworkLogoStyle(
+                action.value,
+            )
+
+            is GeneralPreferencesUiEvent.UpdateTmdbApiKey -> updateTmdbApiKey(action.value)
 
             is GeneralPreferencesUiEvent.ExportSettings -> exportSettings(
                 action.uri,
@@ -64,6 +82,30 @@ class GeneralPreferencesViewModel(
 
     private fun resetSettings() {
         viewModelScope.launch { preferencesRepository.resetPreferences() }
+    }
+
+    private fun toggleNetworkCinemaUi() {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(networkCinemaUiEnabled = !it.networkCinemaUiEnabled)
+            }
+        }
+    }
+
+    private fun updateNetworkLogoStyle(value: NetworkLogoStyle) {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(networkLogoStyle = value)
+            }
+        }
+    }
+
+    private fun updateTmdbApiKey(value: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(tmdbApiKey = value.trim())
+            }
+        }
     }
 
     private fun exportSettings(uri: Uri, includeNetworkConnections: Boolean) {
@@ -115,6 +157,7 @@ class GeneralPreferencesViewModel(
 }
 
 data class GeneralPreferencesUiState(
+    val preferences: ApplicationPreferences = ApplicationPreferences(),
     val showDialog: GeneralPreferencesDialog? = null,
     val isBusy: Boolean = false,
 )
@@ -124,6 +167,8 @@ sealed interface GeneralPreferencesDialog {
     data object ResetSettingsDialog : GeneralPreferencesDialog
     data object ExportSettingsDialog : GeneralPreferencesDialog
     data object ImportSettingsDialog : GeneralPreferencesDialog
+    data object NetworkLogoStyleDialog : GeneralPreferencesDialog
+    data object TmdbApiKeyDialog : GeneralPreferencesDialog
 }
 
 sealed interface GeneralPreferencesUiEvent {
@@ -132,6 +177,9 @@ sealed interface GeneralPreferencesUiEvent {
     data class ShowDialog(val value: GeneralPreferencesDialog?) : GeneralPreferencesUiEvent
     data object ClearThumbnailCache : GeneralPreferencesUiEvent
     data object ResetSettings : GeneralPreferencesUiEvent
+    data object ToggleNetworkCinemaUi : GeneralPreferencesUiEvent
+    data class UpdateNetworkLogoStyle(val value: NetworkLogoStyle) : GeneralPreferencesUiEvent
+    data class UpdateTmdbApiKey(val value: String) : GeneralPreferencesUiEvent
     data class ExportSettings(val uri: Uri, val includeNetworkConnections: Boolean) :
         GeneralPreferencesUiEvent
     data class PrepareImport(val uri: Uri) : GeneralPreferencesUiEvent

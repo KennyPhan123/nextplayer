@@ -9,17 +9,24 @@ import dev.anilbeesetti.nextplayer.core.data.repository.PreferencesRepository
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkClient
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkClientFactory
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkUri
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.CinemaMediaMetadata
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.CinemaMediaParser
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.TmdbArtwork
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.TmdbArtworkProvider
+import dev.anilbeesetti.nextplayer.core.media.network.cinema.TmdbLookupResult
 import dev.anilbeesetti.nextplayer.core.media.network.isNetworkVideoFile
 import dev.anilbeesetti.nextplayer.core.media.network.sftp.HostKeyMismatch
 import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
 import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
 import dev.anilbeesetti.nextplayer.core.model.NetworkConnection
 import dev.anilbeesetti.nextplayer.core.model.NetworkFile
+import dev.anilbeesetti.nextplayer.core.model.NetworkLogoStyle
 import dev.anilbeesetti.nextplayer.core.model.Sort
 import dev.anilbeesetti.nextplayer.core.model.Video
 import dev.anilbeesetti.nextplayer.core.ui.base.MviViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +39,10 @@ import org.koin.core.annotation.KoinViewModel
 data class NetworkBrowseUiState(
     val title: String = "",
     val files: List<NetworkFile> = emptyList(),
+    val parsedMetadata: Map<String, CinemaMediaMetadata> = emptyMap(),
+    val artworkByPosterKey: Map<String, TmdbArtwork> = emptyMap(),
+    val searchQuery: String = "",
+    val tmdbAuthError: Boolean = false,
     val playbackHistory: Map<String, Video> = emptyMap(),
     val recentlyPlayedPath: String? = null,
     val preferences: ApplicationPreferences = ApplicationPreferences(),
@@ -61,6 +72,7 @@ class NetworkBrowseViewModel(
     private val clientFactory: NetworkClientFactory,
     mediaRepository: MediaRepository,
     private val preferencesRepository: PreferencesRepository,
+    private val tmdbArtworkProvider: TmdbArtworkProvider,
 ) : MviViewModel<NetworkBrowseUiState, NetworkBrowseAction>() {
 
     data class Input(val connectionId: Long, val path: String?)
@@ -76,11 +88,21 @@ class NetworkBrowseViewModel(
     private val connection = MutableStateFlow<NetworkConnection?>(value = null)
     private var client: NetworkClient? = null
     private var currentPath: String? = path
+    private var artworkJob: Job? = null
+    private var lastApiKey: String = ""
 
     private val stateInternal = MutableStateFlow(value = NetworkBrowseUiState())
     override val state: StateFlow<NetworkBrowseUiState> = stateInternal.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            val cached = tmdbArtworkProvider.loadDiskCache()
+            if (cached.isNotEmpty()) {
+                stateInternal.update {
+                    it.copy(artworkByPosterKey = it.artworkByPosterKey + cached)
+                }
+            }
+        }
         viewModelScope.launch {
             combine(
                 flow = connection,
@@ -130,9 +152,15 @@ class NetworkBrowseViewModel(
         }
         viewModelScope.launch {
             preferencesRepository.applicationPreferences.collect { preferences ->
+                val apiKeyChanged = preferences.tmdbApiKey != lastApiKey
+                lastApiKey = preferences.tmdbApiKey
+                if (apiKeyChanged) {
+                    tmdbArtworkProvider.clearNegativeCache()
+                }
                 stateInternal.update {
                     it.copy(
                         preferences = preferences,
+                        tmdbAuthError = if (apiKeyChanged) false else it.tmdbAuthError,
                         files = it.files.sortedWith(
                             Sort(
                                 preferences.networkSortBy,
@@ -140,6 +168,12 @@ class NetworkBrowseViewModel(
                             ).networkFileComparator(),
                         ),
                     )
+                }
+                if (preferences.networkCinemaUiEnabled &&
+                    preferences.tmdbApiKey.isNotBlank() &&
+                    stateInternal.value.parsedMetadata.isNotEmpty()
+                ) {
+                    resolveMissingArtwork()
                 }
             }
         }
@@ -201,6 +235,16 @@ class NetworkBrowseViewModel(
                 onSuccess = { files ->
                     val visible = files
                         .filter { it.isDirectory || isNetworkVideoFile(it.name) }
+                    val parsed = visible
+                        .filter { !it.isDirectory }
+                        .associate { it.path to CinemaMediaParser.parse(it.name) }
+                    val cachedHits = parsed.values
+                        .mapNotNull { meta ->
+                            tmdbArtworkProvider.getCached(meta.posterKey)?.let {
+                                meta.posterKey to it
+                            }
+                        }
+                        .toMap()
 
                     stateInternal.update {
                         it.copy(
@@ -211,8 +255,15 @@ class NetworkBrowseViewModel(
                                     it.preferences.networkSortOrder,
                                 ).networkFileComparator(),
                             ),
+                            parsedMetadata = parsed,
+                            artworkByPosterKey = it.artworkByPosterKey + cachedHits,
                             isLoading = false,
                         )
+                    }
+                    if (stateInternal.value.preferences.networkCinemaUiEnabled &&
+                        stateInternal.value.preferences.tmdbApiKey.isNotBlank()
+                    ) {
+                        resolveMissingArtwork()
                     }
                 },
                 onFailure = { e ->
@@ -245,9 +296,60 @@ class NetworkBrowseViewModel(
                 preferencesRepository.updateApplicationPreferences {
                     it.copy(
                         networkMediaLayoutMode = action.layoutMode,
+                        networkCinemaLayoutMode = action.layoutMode,
                         networkSortBy = action.sort.by,
                         networkSortOrder = action.sort.order,
                     )
+                }
+            }
+
+            is NetworkBrowseAction.UpdateSearchQuery -> stateInternal.update {
+                it.copy(searchQuery = action.query)
+            }
+
+            is NetworkBrowseAction.ToggleCinemaUi -> viewModelScope.launch {
+                preferencesRepository.updateApplicationPreferences {
+                    it.copy(networkCinemaUiEnabled = !it.networkCinemaUiEnabled)
+                }
+            }
+
+            is NetworkBrowseAction.UpdateLogoStyle -> viewModelScope.launch {
+                preferencesRepository.updateApplicationPreferences {
+                    it.copy(networkLogoStyle = action.style)
+                }
+            }
+
+            is NetworkBrowseAction.UpdateTmdbApiKey -> viewModelScope.launch {
+                tmdbArtworkProvider.clearNegativeCache()
+                stateInternal.update { it.copy(tmdbAuthError = false) }
+                preferencesRepository.updateApplicationPreferences {
+                    it.copy(tmdbApiKey = action.apiKey.trim())
+                }
+            }
+
+            is NetworkBrowseAction.ToggleSort -> viewModelScope.launch {
+                preferencesRepository.updateApplicationPreferences { prefs ->
+                    val nextOrder = if (prefs.networkSortBy == action.sortBy) {
+                        if (prefs.networkSortOrder == Sort.Order.ASCENDING) {
+                            Sort.Order.DESCENDING
+                        } else {
+                            Sort.Order.ASCENDING
+                        }
+                    } else if (action.sortBy == Sort.By.TITLE) {
+                        Sort.Order.ASCENDING
+                    } else {
+                        Sort.Order.DESCENDING
+                    }
+                    prefs.copy(
+                        networkSortBy = action.sortBy,
+                        networkSortOrder = nextOrder,
+                    )
+                }
+            }
+
+            is NetworkBrowseAction.UpdateLayoutMode -> viewModelScope.launch {
+                preferencesRepository.updateApplicationPreferences {
+                    it.copy(networkCinemaLayoutMode = action.layoutMode)
                 }
             }
 
@@ -258,6 +360,47 @@ class NetworkBrowseViewModel(
             is NetworkBrowseAction.PlayAll -> stateInternal.value.files.firstOrNull {
                 !it.isDirectory
             }?.let(block = ::playVideo)
+        }
+    }
+
+    private fun resolveMissingArtwork() {
+        val current = stateInternal.value
+        val apiKey = current.preferences.tmdbApiKey.trim()
+        if (apiKey.isEmpty() || current.tmdbAuthError) return
+
+        val missing = current.parsedMetadata.values
+            .distinctBy { it.posterKey }
+            .filter { it.posterKey !in current.artworkByPosterKey }
+        if (missing.isEmpty()) return
+
+        artworkJob?.cancel()
+        artworkJob = viewModelScope.launch {
+            for (meta in missing) {
+                launch {
+                    if (stateInternal.value.tmdbAuthError) return@launch
+                    when (
+                        val result = tmdbArtworkProvider.resolve(
+                            metadata = meta,
+                            apiKey = apiKey,
+                        )
+                    ) {
+                        is TmdbLookupResult.Found -> {
+                            stateInternal.update {
+                                it.copy(
+                                    artworkByPosterKey =
+                                        it.artworkByPosterKey + (meta.posterKey to result.artwork),
+                                )
+                            }
+                        }
+
+                        TmdbLookupResult.Unauthorized -> {
+                            stateInternal.update { it.copy(tmdbAuthError = true) }
+                        }
+
+                        TmdbLookupResult.NotFound, TmdbLookupResult.NetworkError -> Unit
+                    }
+                }
+            }
         }
     }
 
@@ -300,6 +443,12 @@ sealed interface NetworkBrowseAction {
 
     data class UpdateQuickSettings(val layoutMode: MediaLayoutMode, val sort: Sort) :
         NetworkBrowseAction
+    data class UpdateSearchQuery(val query: String) : NetworkBrowseAction
+    data object ToggleCinemaUi : NetworkBrowseAction
+    data class UpdateLogoStyle(val style: NetworkLogoStyle) : NetworkBrowseAction
+    data class UpdateTmdbApiKey(val apiKey: String) : NetworkBrowseAction
+    data class ToggleSort(val sortBy: Sort.By) : NetworkBrowseAction
+    data class UpdateLayoutMode(val layoutMode: MediaLayoutMode) : NetworkBrowseAction
     data object Retry : NetworkBrowseAction
     data class PlayVideo(val file: NetworkFile) : NetworkBrowseAction
     data object PlayAll : NetworkBrowseAction
