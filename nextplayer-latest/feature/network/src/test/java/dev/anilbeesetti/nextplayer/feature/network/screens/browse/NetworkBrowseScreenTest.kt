@@ -277,7 +277,7 @@ class NetworkBrowseScreenTest {
             actions.last(),
         )
 
-        composeRule.onNodeWithText(text = "S01E01").assertIsDisplayed()
+        composeRule.onAllNodesWithText(text = "S01E01").onLast().assertIsDisplayed()
         composeRule.onNodeWithText(text = "S01E02").assertIsDisplayed().performClick()
 
         composeRule.onNodeWithText(text = ep2.name).performScrollTo().assertIsDisplayed()
