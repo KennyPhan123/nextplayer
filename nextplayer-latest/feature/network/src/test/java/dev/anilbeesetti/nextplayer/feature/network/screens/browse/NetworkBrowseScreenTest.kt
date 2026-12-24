@@ -280,8 +280,8 @@ class NetworkBrowseScreenTest {
         composeRule.onAllNodesWithText(text = "S01E01").onLast().assertIsDisplayed()
         composeRule.onNodeWithText(text = "S01E02").assertIsDisplayed().performClick()
 
-        composeRule.onNodeWithText(text = ep2.name).performScrollTo().assertIsDisplayed()
-        composeRule.onAllNodesWithText(text = "Play").onLast().performScrollTo().performClick()
+        composeRule.onNodeWithText(text = ep2.name).assertIsDisplayed()
+        composeRule.onAllNodesWithText(text = "Play").onLast().performClick()
         assertEquals(
             NetworkBrowseAction.PlayVideo(file = ep2),
             actions.last(),
