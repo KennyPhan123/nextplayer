@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -16,11 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,21 +37,11 @@ internal enum class MediaFlagSize {
     HERO,
 }
 
-private enum class FlagTone {
-    DEFAULT,
-    UHD,
-    BLURAY,
-    DV,
-    HDR,
-    ATMOS,
-    CHANNEL,
-}
-
 private data class MediaFlagSpec(
     val logoKey: String?,
     val label: String,
     val suffix: String = "",
-    val tone: FlagTone = FlagTone.DEFAULT,
+    val isUhd: Boolean = false,
 )
 
 private val SVG_ASPECT_RATIOS: Map<String, Float> = mapOf(
@@ -102,27 +93,27 @@ private val HERO_HEIGHTS: Map<String, Dp> = mapOf(
 )
 
 private val CARD_HEIGHTS: Map<String, Dp> = mapOf(
-    "uhd_bluray" to 14.5.dp,
-    "bluray" to 14.5.dp,
-    "web_dl" to 14.dp,
-    "dolby_vision" to 9.dp,
-    "hdr10" to 12.5.dp,
-    "hdr10plus" to 12.5.dp,
-    "hdr10plus_alt" to 11.5.dp,
-    "dolby_atmos" to 9.dp,
-    "dolby_truehd" to 12.5.dp,
-    "dts_hd_ma" to 13.5.dp,
-    "dts_x" to 13.dp,
-    "dts_2020" to 12.dp,
-    "ddp" to 12.5.dp,
-    "dd" to 12.5.dp,
-    "flac_trans" to 13.5.dp,
-    "lpcm" to 13.5.dp,
-    "ch_10" to 13.5.dp,
-    "ch_20" to 13.5.dp,
-    "ch_51" to 13.5.dp,
-    "ch_61" to 13.5.dp,
-    "ch_71" to 13.5.dp,
+    "uhd_bluray" to 15.dp,
+    "bluray" to 15.dp,
+    "web_dl" to 14.5.dp,
+    "dolby_vision" to 9.5.dp,
+    "hdr10" to 13.5.dp,
+    "hdr10plus" to 13.5.dp,
+    "hdr10plus_alt" to 12.dp,
+    "dolby_atmos" to 9.5.dp,
+    "dolby_truehd" to 13.5.dp,
+    "dts_hd_ma" to 14.5.dp,
+    "dts_x" to 14.dp,
+    "dts_2020" to 13.dp,
+    "ddp" to 13.5.dp,
+    "dd" to 13.5.dp,
+    "flac_trans" to 14.5.dp,
+    "lpcm" to 14.5.dp,
+    "ch_10" to 14.5.dp,
+    "ch_20" to 14.5.dp,
+    "ch_51" to 14.5.dp,
+    "ch_61" to 14.5.dp,
+    "ch_71" to 14.5.dp,
 )
 
 private val CHANNEL_LOGOS: Map<String, String> = mapOf(
@@ -154,13 +145,14 @@ internal fun MediaFlagRow(
     }
     if (flags.isEmpty()) return
 
-    val hGap = if (size == MediaFlagSize.HERO) 8.dp else 5.dp
+    val hGap = if (size == MediaFlagSize.HERO) 7.dp else 5.dp
     val vGap = if (size == MediaFlagSize.HERO) 6.dp else 4.dp
 
     FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(hGap),
         verticalArrangement = Arrangement.spacedBy(vGap),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         flags.forEach { flag ->
             if (flag.logoKey != null) {
@@ -168,7 +160,7 @@ internal fun MediaFlagRow(
                     logoKey = flag.logoKey,
                     label = flag.label,
                     suffix = flag.suffix,
-                    tone = flag.tone,
+                    isUhd = flag.isUhd,
                     logoStyle = logoStyle,
                     size = size,
                 )
@@ -187,13 +179,13 @@ private fun MediaFlagLogoChip(
     logoKey: String,
     label: String,
     suffix: String,
-    tone: FlagTone,
+    isUhd: Boolean,
     logoStyle: NetworkLogoStyle,
     size: MediaFlagSize,
 ) {
     val context = LocalContext.current
     val logoHeight = (if (size == MediaFlagSize.HERO) HERO_HEIGHTS else CARD_HEIGHTS)[logoKey]
-        ?: if (size == MediaFlagSize.HERO) 16.dp else 13.dp
+        ?: if (size == MediaFlagSize.HERO) 17.dp else 14.dp
     val aspectRatio = SVG_ASPECT_RATIOS[logoKey] ?: 2.4f
     val logoWidth = logoHeight * aspectRatio
 
@@ -216,32 +208,40 @@ private fun MediaFlagLogoChip(
     }
 
     val chipModifier = if (logoStyle == NetworkLogoStyle.PILLS) {
-        val accent = toneAccentColor(tone = tone)
-        val shape = RoundedCornerShape(if (size == MediaFlagSize.HERO) 9.dp else 7.dp)
+        val shape = RoundedCornerShape(if (size == MediaFlagSize.HERO) 8.dp else 7.dp)
+        val minHeight = if (size == MediaFlagSize.HERO) 31.dp else 23.dp
+        val fillAlpha = if (size == MediaFlagSize.HERO) 0.09f else 0.075f
+        val borderAlpha = if (size == MediaFlagSize.HERO) 0.18f else 0.15f
         Modifier
+            .defaultMinSize(minHeight = minHeight)
             .clip(shape)
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.05f),
-                    ),
-                ),
-            )
+            .background(Color.White.copy(alpha = fillAlpha))
             .border(
-                width = 0.75.dp,
-                color = accent.copy(alpha = 0.34f),
+                width = 0.85.dp,
+                color = Color.White.copy(alpha = borderAlpha),
                 shape = shape,
             )
             .padding(
-                horizontal = if (size == MediaFlagSize.HERO) 9.dp else 6.dp,
-                vertical = if (size == MediaFlagSize.HERO) 5.dp else 3.dp,
+                horizontal = if (size == MediaFlagSize.HERO) 9.dp else 7.dp,
+                vertical = if (size == MediaFlagSize.HERO) 4.dp else 3.dp,
             )
     } else {
-        Modifier.padding(vertical = 1.dp)
+        val minHeight = if (size == MediaFlagSize.HERO) 24.dp else 18.dp
+        Modifier
+            .defaultMinSize(minHeight = minHeight)
+            .padding(
+                horizontal = if (size == MediaFlagSize.HERO) 4.dp else 2.dp,
+                vertical = 1.dp,
+            )
     }
 
-    val itemGap = if (size == MediaFlagSize.HERO) 5.dp else 3.dp
+    val itemGap = if (size == MediaFlagSize.HERO) 7.dp else 5.dp
+    val suffixColor = when {
+        size == MediaFlagSize.HERO -> Color(0xFFF4F4F5)
+        isUhd && logoStyle != NetworkLogoStyle.MONO -> CinemaColors.TextPrimary
+        else -> CinemaColors.TextSilver
+    }
+
     Row(
         modifier = chipModifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -259,14 +259,11 @@ private fun MediaFlagLogoChip(
         if (suffix.isNotEmpty()) {
             Text(
                 text = suffix,
-                color = if (logoStyle == NetworkLogoStyle.MONO) {
-                    CinemaColors.TextSecondary
-                } else {
-                    toneTextColor(tone = tone)
-                },
-                fontSize = if (size == MediaFlagSize.HERO) 10.sp else 8.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp,
+                color = suffixColor,
+                fontSize = if (size == MediaFlagSize.HERO) 12.sp else 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.2.sp,
                 maxLines = 1,
             )
         }
@@ -278,26 +275,34 @@ private fun TextSpecBadge(
     label: String,
     size: MediaFlagSize,
 ) {
-    val shape = RoundedCornerShape(6.dp)
-    Text(
-        text = label,
-        color = CinemaColors.TextSecondary,
-        fontSize = if (size == MediaFlagSize.HERO) 11.sp else 9.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.4.sp,
+    val shape = RoundedCornerShape(if (size == MediaFlagSize.HERO) 8.dp else 6.dp)
+    val minHeight = if (size == MediaFlagSize.HERO) 31.dp else 23.dp
+    Row(
         modifier = Modifier
+            .defaultMinSize(minHeight = minHeight)
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(CinemaColors.GlassFillMid)
             .border(
-                width = 0.75.dp,
+                width = 0.85.dp,
                 color = CinemaColors.BorderHairline,
                 shape = shape,
             )
             .padding(
-                horizontal = if (size == MediaFlagSize.HERO) 8.dp else 5.dp,
-                vertical = if (size == MediaFlagSize.HERO) 3.dp else 2.dp,
+                horizontal = if (size == MediaFlagSize.HERO) 10.dp else 7.dp,
+                vertical = if (size == MediaFlagSize.HERO) 5.dp else 3.5.dp,
             ),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = CinemaColors.TextPrimary,
+            fontSize = if (size == MediaFlagSize.HERO) 12.sp else 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+            maxLines = 1,
+        )
+    }
 }
 
 private fun buildFlagSpecs(
@@ -314,7 +319,7 @@ private fun buildFlagSpecs(
                 logoKey = "uhd_bluray",
                 label = "4K Ultra HD Blu-ray",
                 suffix = if (metadata.isRemux) "REMUX" else "",
-                tone = FlagTone.UHD,
+                isUhd = true,
             ),
         )
 
@@ -323,7 +328,6 @@ private fun buildFlagSpecs(
                 logoKey = "bluray",
                 label = "Blu-ray Disc",
                 suffix = if (metadata.isRemux) "REMUX" else "",
-                tone = FlagTone.BLURAY,
             ),
         )
 
@@ -332,7 +336,6 @@ private fun buildFlagSpecs(
                 logoKey = "web_dl",
                 label = "WEB-DL",
                 suffix = resLabel,
-                tone = FlagTone.BLURAY,
             ),
         )
 
@@ -349,7 +352,6 @@ private fun buildFlagSpecs(
             MediaFlagSpec(
                 logoKey = "dolby_vision",
                 label = "Dolby Vision",
-                tone = FlagTone.DV,
             ),
         )
     }
@@ -358,7 +360,6 @@ private fun buildFlagSpecs(
             MediaFlagSpec(
                 logoKey = if (isMono) "hdr10plus" else "hdr10plus_alt",
                 label = "HDR10+",
-                tone = FlagTone.HDR,
             ),
         )
 
@@ -366,14 +367,6 @@ private fun buildFlagSpecs(
             MediaFlagSpec(
                 logoKey = "hdr10",
                 label = "HDR10",
-                tone = FlagTone.HDR,
-            ),
-        )
-
-        "SDR" in metadata.hdr -> add(
-            MediaFlagSpec(
-                logoKey = null,
-                label = "SDR",
             ),
         )
     }
@@ -394,17 +387,11 @@ private fun buildFlagSpecs(
                 metadata.audioChannels,
             ).filter { it.isNotEmpty() }.joinToString(separator = " ")
         }
-        val tone = if (metadata.hasObjectAudio || metadata.audioLogo == "dolby_truehd") {
-            FlagTone.ATMOS
-        } else {
-            FlagTone.DEFAULT
-        }
         add(
             MediaFlagSpec(
                 logoKey = metadata.audioLogo,
                 label = metadata.audio.ifEmpty { metadata.audioLogo },
                 suffix = suffix,
-                tone = tone,
             ),
         )
         if (channelLogo.isNotEmpty()) {
@@ -412,7 +399,6 @@ private fun buildFlagSpecs(
                 MediaFlagSpec(
                     logoKey = channelLogo,
                     label = "${metadata.audioChannels} Channels",
-                    tone = FlagTone.CHANNEL,
                 ),
             )
         }
@@ -424,24 +410,4 @@ private fun buildFlagSpecs(
             ),
         )
     }
-}
-
-private fun toneAccentColor(tone: FlagTone): Color = when (tone) {
-    FlagTone.UHD -> CinemaColors.AccentGold
-    FlagTone.BLURAY -> Color(0xFF72C8FF)
-    FlagTone.DV -> CinemaColors.AccentLavender
-    FlagTone.HDR -> Color(0xFFFFC56E)
-    FlagTone.ATMOS -> CinemaColors.AccentCyan
-    FlagTone.CHANNEL -> Color.White
-    FlagTone.DEFAULT -> Color.White
-}
-
-private fun toneTextColor(tone: FlagTone): Color = when (tone) {
-    FlagTone.UHD -> CinemaColors.AccentGold
-    FlagTone.BLURAY -> Color(0xFF9BD9FF)
-    FlagTone.DV -> CinemaColors.AccentLavender
-    FlagTone.HDR -> Color(0xFFFFD28A)
-    FlagTone.ATMOS -> CinemaColors.AccentCyan
-    FlagTone.CHANNEL -> CinemaColors.TextSecondary
-    FlagTone.DEFAULT -> CinemaColors.TextSecondary
 }

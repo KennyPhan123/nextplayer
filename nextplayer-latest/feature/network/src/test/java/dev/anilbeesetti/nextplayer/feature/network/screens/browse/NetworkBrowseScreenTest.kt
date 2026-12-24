@@ -290,6 +290,21 @@ class NetworkBrowseScreenTest {
 
     @Test
     @Config(qualifiers = "w420dp-h900dp")
+    fun `cinema mode hides SDR badge while keeping other media flags`() {
+        val sdrMovie = NetworkFile(
+            name = "Classic.Film.1995.2160p.UHD.BluRay.SDR.REMUX.FLAC.2.0-FraMeSToR.mkv",
+            path = "classic.mkv",
+            isDirectory = false,
+            size = 40_000_000_000L,
+        )
+        showCinemaScreen(files = listOf(sdrMovie))
+
+        composeRule.onAllNodesWithText(text = "Classic Film").onLast().assertIsDisplayed()
+        composeRule.onNodeWithText(text = "SDR").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w420dp-h900dp")
     fun `cinema mode top bar switches back to classic folder view`() {
         val actions = showCinemaScreen(files = listOf(video))
 

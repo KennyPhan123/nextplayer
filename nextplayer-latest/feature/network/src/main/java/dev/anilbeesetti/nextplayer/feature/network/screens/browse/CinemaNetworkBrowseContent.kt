@@ -58,6 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -247,7 +248,7 @@ internal fun CinemaNetworkBrowseContent(
                         .hazeSource(state = hazeState),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = CinemaColors.AccentGold)
+                    CircularProgressIndicator(color = CinemaColors.TextPrimary)
                 }
             }
 
@@ -523,7 +524,7 @@ private fun CinemaFloatingTopBar(
     modifier: Modifier = Modifier,
 ) {
     val sizeText = remember(totalBytes) {
-        if (totalBytes > 0L) Utils.formatFileSize(totalBytes) else ""
+        formatTotalLibrarySize(totalBytes)
     }
     val subtitle = if (videoCount > 0) {
         val countText = pluralStringResource(
@@ -604,7 +605,7 @@ private fun CinemaFloatingTopBar(
                                 if (tmdbAuthError) {
                                     CinemaColors.AccentError
                                 } else {
-                                    CinemaColors.AccentAmber
+                                    CinemaColors.AccentWarning
                                 },
                             ),
                     )
@@ -674,16 +675,26 @@ private fun TmdbSetupBanner(
     onConfigure: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    val accent = if (isAuthError) CinemaColors.AccentError else CinemaColors.AccentGold
+    val shape = RoundedCornerShape(14.dp)
+    val accent = if (isAuthError) CinemaColors.AccentError else CinemaColors.TextPrimary
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(accent.copy(alpha = 0.12f))
+            .background(
+                if (isAuthError) {
+                    CinemaColors.AccentError.copy(alpha = 0.14f)
+                } else {
+                    CinemaColors.GlassFillMid
+                },
+            )
             .border(
-                width = 0.75.dp,
-                color = accent.copy(alpha = 0.35f),
+                width = 0.85.dp,
+                color = if (isAuthError) {
+                    CinemaColors.AccentError.copy(alpha = 0.36f)
+                } else {
+                    CinemaColors.BorderHighlight
+                },
                 shape = shape,
             )
             .padding(
@@ -844,7 +855,7 @@ private fun CinemaSpotlightHero(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(CinemaColors.AccentGold),
+                                    .background(CinemaColors.AccentLiveDot),
                             )
                             Text(
                                 text = eyebrow,
@@ -870,7 +881,7 @@ private fun CinemaSpotlightHero(
                     if (entry.metadata.isSeries && entry.metadata.episodeTitle.isNotEmpty()) {
                         Text(
                             text = entry.metadata.episodeTitle,
-                            color = CinemaColors.AccentCyan,
+                            color = CinemaColors.TextSilver,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -1148,7 +1159,7 @@ private fun CinemaFoldersStrip(
                     Icon(
                         imageVector = NextIcons.Folder,
                         contentDescription = null,
-                        tint = CinemaColors.AccentGold,
+                        tint = CinemaColors.TextSilver,
                         modifier = Modifier.size(18.dp),
                     )
                     Column {
@@ -1194,19 +1205,20 @@ private fun CinemaControlsBar(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val searchShape = RoundedCornerShape(10.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(CircleShape)
+                .clip(searchShape)
                 .background(CinemaColors.GlassFill)
                 .border(
-                    width = 0.75.dp,
-                    brush = CinemaColors.PillRimBrush,
-                    shape = CircleShape,
+                    width = 0.85.dp,
+                    color = CinemaColors.BorderHairline,
+                    shape = searchShape,
                 )
                 .padding(
-                    horizontal = 14.dp,
-                    vertical = 10.dp,
+                    horizontal = 12.dp,
+                    vertical = 9.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1215,7 +1227,7 @@ private fun CinemaControlsBar(
                 imageVector = NextIcons.Search,
                 contentDescription = null,
                 tint = CinemaColors.TextMuted,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
             Box(modifier = Modifier.weight(1f)) {
                 if (searchQuery.isEmpty()) {
@@ -1235,7 +1247,7 @@ private fun CinemaControlsBar(
                         color = CinemaColors.TextPrimary,
                         fontSize = 13.sp,
                     ),
-                    cursorBrush = SolidColor(CinemaColors.AccentGold),
+                    cursorBrush = SolidColor(CinemaColors.AccentWhite),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1245,12 +1257,14 @@ private fun CinemaControlsBar(
                     contentDescription = stringResource(id = R.string.cinema_clear_search),
                     tint = CinemaColors.TextSecondary,
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(17.dp)
                         .clickable { onSearchChange("") },
                 )
             }
         }
 
+        val groupShape = RoundedCornerShape(10.dp)
+        val itemShape = RoundedCornerShape(7.5.dp)
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1259,12 +1273,12 @@ private fun CinemaControlsBar(
             item(key = "logo_style_group") {
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(groupShape)
                         .background(CinemaColors.GlassFill)
                         .border(
-                            width = 0.75.dp,
+                            width = 0.85.dp,
                             color = CinemaColors.BorderHairline,
-                            shape = CircleShape,
+                            shape = groupShape,
                         )
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1283,16 +1297,25 @@ private fun CinemaControlsBar(
                             } else {
                                 CinemaColors.TextMuted
                             },
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(itemShape)
                                 .background(
                                     if (selected) {
                                         CinemaColors.GlassFillActive
                                     } else {
                                         Color.Transparent
                                     },
+                                )
+                                .border(
+                                    width = if (selected) 0.75.dp else 0.dp,
+                                    color = if (selected) {
+                                        Color.White.copy(alpha = 0.18f)
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    shape = itemShape,
                                 )
                                 .clickable { onLogoStyleChange(style) }
                                 .padding(
@@ -1304,56 +1327,109 @@ private fun CinemaControlsBar(
                 }
             }
 
-            item(key = "sort_name") {
-                SortGlassPill(
-                    label = stringResource(id = R.string.cinema_sort_name),
-                    active = sortBy == Sort.By.TITLE,
-                    ascending = sortOrder == Sort.Order.ASCENDING,
-                    onClick = { onToggleSort(Sort.By.TITLE) },
-                )
-            }
-            item(key = "sort_size") {
-                SortGlassPill(
-                    label = stringResource(id = R.string.cinema_sort_size),
-                    active = sortBy == Sort.By.SIZE,
-                    ascending = sortOrder == Sort.Order.ASCENDING,
-                    onClick = { onToggleSort(Sort.By.SIZE) },
-                )
-            }
-            item(key = "sort_date") {
-                SortGlassPill(
-                    label = stringResource(id = R.string.cinema_sort_date),
-                    active = sortBy == Sort.By.DATE,
-                    ascending = sortOrder == Sort.Order.ASCENDING,
-                    onClick = { onToggleSort(Sort.By.DATE) },
-                )
-            }
-            item(key = "layout_toggle") {
-                Box(
+            item(key = "sort_group") {
+                Row(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
+                        .clip(groupShape)
                         .background(CinemaColors.GlassFill)
                         .border(
-                            width = 0.75.dp,
+                            width = 0.85.dp,
                             color = CinemaColors.BorderHairline,
-                            shape = CircleShape,
+                            shape = groupShape,
                         )
-                        .clickable(onClick = onToggleLayout),
-                    contentAlignment = Alignment.Center,
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        imageVector = if (isGrid) NextIcons.ViewList else NextIcons.GridView,
-                        contentDescription = stringResource(
-                            id = if (isGrid) {
-                                R.string.cinema_view_list
-                            } else {
-                                R.string.cinema_view_grid
-                            },
-                        ),
-                        tint = CinemaColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
+                    SortGlassPill(
+                        label = stringResource(id = R.string.cinema_sort_name),
+                        active = sortBy == Sort.By.TITLE,
+                        ascending = sortOrder == Sort.Order.ASCENDING,
+                        onClick = { onToggleSort(Sort.By.TITLE) },
                     )
+                    SortGlassPill(
+                        label = stringResource(id = R.string.cinema_sort_size),
+                        active = sortBy == Sort.By.SIZE,
+                        ascending = sortOrder == Sort.Order.ASCENDING,
+                        onClick = { onToggleSort(Sort.By.SIZE) },
+                    )
+                    SortGlassPill(
+                        label = stringResource(id = R.string.cinema_sort_date),
+                        active = sortBy == Sort.By.DATE,
+                        ascending = sortOrder == Sort.Order.ASCENDING,
+                        onClick = { onToggleSort(Sort.By.DATE) },
+                    )
+                }
+            }
+
+            item(key = "layout_toggle") {
+                Row(
+                    modifier = Modifier
+                        .clip(groupShape)
+                        .background(CinemaColors.GlassFill)
+                        .border(
+                            width = 0.85.dp,
+                            color = CinemaColors.BorderHairline,
+                            shape = groupShape,
+                        )
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(itemShape)
+                            .background(
+                                if (isGrid) CinemaColors.GlassFillActive else Color.Transparent,
+                            )
+                            .border(
+                                width = if (isGrid) 0.75.dp else 0.dp,
+                                color = if (isGrid) {
+                                    Color.White.copy(alpha = 0.18f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                shape = itemShape,
+                            )
+                            .clickable { if (!isGrid) onToggleLayout() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = NextIcons.GridView,
+                            contentDescription = stringResource(id = R.string.cinema_view_grid),
+                            tint = if (isGrid) CinemaColors.TextPrimary else CinemaColors.TextMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(itemShape)
+                            .background(
+                                if (!isGrid) CinemaColors.GlassFillActive else Color.Transparent,
+                            )
+                            .border(
+                                width = if (!isGrid) 0.75.dp else 0.dp,
+                                color = if (!isGrid) {
+                                    Color.White.copy(alpha = 0.18f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                shape = itemShape,
+                            )
+                            .clickable { if (isGrid) onToggleLayout() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = NextIcons.ViewList,
+                            contentDescription = stringResource(id = R.string.cinema_view_list),
+                            tint = if (!isGrid) {
+                                CinemaColors.TextPrimary
+                            } else {
+                                CinemaColors.TextMuted
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1367,34 +1443,35 @@ private fun SortGlassPill(
     ascending: Boolean,
     onClick: () -> Unit,
 ) {
+    val itemShape = RoundedCornerShape(7.5.dp)
     Row(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(if (active) CinemaColors.GlassFillActive else CinemaColors.GlassFill)
+            .clip(itemShape)
+            .background(if (active) CinemaColors.GlassFillActive else Color.Transparent)
             .border(
-                width = 0.75.dp,
-                color = if (active) CinemaColors.BorderHighlight else CinemaColors.BorderHairline,
-                shape = CircleShape,
+                width = if (active) 0.75.dp else 0.dp,
+                color = if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent,
+                shape = itemShape,
             )
             .clickable(onClick = onClick)
             .padding(
-                horizontal = 11.dp,
-                vertical = 6.dp,
+                horizontal = 10.dp,
+                vertical = 5.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
             text = label,
-            color = if (active) CinemaColors.TextPrimary else CinemaColors.TextSecondary,
-            fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) CinemaColors.TextPrimary else CinemaColors.TextMuted,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
         )
         if (active) {
             Icon(
                 imageVector = if (ascending) NextIcons.ArrowUpward else NextIcons.ArrowDownward,
                 contentDescription = null,
-                tint = CinemaColors.AccentGold,
+                tint = CinemaColors.TextPrimary,
                 modifier = Modifier.size(12.dp),
             )
         }
@@ -1507,7 +1584,7 @@ private fun CinemaPosterCard(
             if (entry.metadata.isSeries && entry.metadata.episodeTitle.isNotEmpty()) {
                 Text(
                     text = entry.metadata.episodeTitle,
-                    color = CinemaColors.AccentCyan,
+                    color = CinemaColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1522,10 +1599,18 @@ private fun CinemaPosterCard(
             )
 
             if (entry.metadata.group.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp)
+                        .height(0.75.dp)
+                        .background(CinemaColors.BorderDivider),
+                )
                 Text(
                     text = entry.metadata.group,
                     color = CinemaColors.TextMuted,
                     fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1722,28 +1807,29 @@ private fun CornerGlassBadge(
     highlight: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(8.dp)
     Text(
         text = text,
-        color = if (highlight) CinemaColors.AccentGold else CinemaColors.TextPrimary,
-        fontSize = 9.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.4.sp,
+        color = if (highlight) CinemaColors.AccentWhite else CinemaColors.TextSilver,
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Medium,
+        letterSpacing = 0.3.sp,
         modifier = modifier
             .clip(shape)
-            .background(Color.Black.copy(alpha = 0.68f))
+            .background(CinemaColors.GlassOverlay)
             .border(
-                width = 0.6.dp,
+                width = 0.85.dp,
                 color = if (highlight) {
-                    CinemaColors.AccentGold.copy(alpha = 0.45f)
+                    Color.White.copy(alpha = 0.28f)
                 } else {
-                    CinemaColors.BorderHighlight
+                    Color.White.copy(alpha = 0.18f)
                 },
                 shape = shape,
             )
             .padding(
-                horizontal = 6.dp,
-                vertical = 2.dp,
+                horizontal = 7.dp,
+                vertical = 3.dp,
             ),
     )
 }
@@ -1768,8 +1854,30 @@ private fun WatchedProgressBar(
                     ),
                 )
                 .fillMaxHeight()
-                .background(CinemaColors.AccentGold),
+                .background(CinemaColors.AccentWhite),
         )
+    }
+}
+
+private fun formatTotalLibrarySize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val tb = bytes / (1024.0 * 1024.0 * 1024.0 * 1024.0)
+    if (tb >= 1.0) {
+        return String.format(
+            Locale.ROOT,
+            "%.2f TB",
+            tb,
+        )
+    }
+    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+    return if (gb >= 1.0) {
+        String.format(
+            Locale.ROOT,
+            "%.1f GB",
+            gb,
+        )
+    } else {
+        Utils.formatFileSize(bytes)
     }
 }
 

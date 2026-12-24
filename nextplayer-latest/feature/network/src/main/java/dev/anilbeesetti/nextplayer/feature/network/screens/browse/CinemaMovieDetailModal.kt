@@ -223,8 +223,9 @@ internal fun CinemaMovieDetailModal(
                                     entry.metadata.episodeCode,
                                     entry.metadata.episodeTitle,
                                 ).filter { it.isNotEmpty() }.joinToString(separator = " · "),
-                                color = CinemaColors.AccentCyan,
+                                color = CinemaColors.TextSilver,
                                 fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -263,13 +264,14 @@ internal fun CinemaMovieDetailModal(
                                     Icon(
                                         imageVector = NextIcons.Star,
                                         contentDescription = null,
-                                        tint = CinemaColors.AccentGold,
+                                        tint = CinemaColors.TextSilver,
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Text(
                                         text = ratingText,
-                                        color = CinemaColors.AccentGold,
+                                        color = CinemaColors.TextPrimary,
                                         fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
